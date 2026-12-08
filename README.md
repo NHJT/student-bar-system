@@ -14,6 +14,7 @@ init_db.py         # 部署後手動執行的資料表初始化腳本
 cleanup_test_orders.py   # 一次性：清除測試訂單與歷史資料（預設只盤點，--execute 才刪）
 backfill_history_notes.py # 一次性：把已結算日子的備註補回 historical_orders.notes
 set_drink_prices.py      # 一次性：批次設定酒單價格
+export_recipes.py        # 唯讀：把酒單／酒譜／原料匯出成 CSV 到 exports/（只做 SELECT）
 backend/
   main.py          # FastAPI 進入點（含 WebSocket 端點、靜態檔掛載）
   database.py      # SQLAlchemy 連線（讀 DATABASE_URL）與資料表初始化
