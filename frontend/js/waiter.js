@@ -51,13 +51,11 @@ document.addEventListener("DOMContentLoaded", () => {
   let pendingRefresh = false; // 編輯期間收到的更新，等編輯結束再套用
   const expandedSettled = new Set(); // 已結清訂單被點開的，重繪後要保持
   let doneOpen = false; // 整個區塊預設收合
-  const alerted = new Set(); // 已經跳過超時提醒的訂單，key = 訂單id:狀態
 
-  setupAudioUnlock();
   // 浮動提示（超時警報、操作成功）只在吧台頁顯示。
   // 這一頁畫面本來就滿，左下角的提示會壓到購物車與「已收款並送出」，
   // 所以不呼叫 setupAndonToasts／showActionToast；
-  // 紅色逾時卡片（.overdue）與警示音照舊。
+  // 超時一律只靠紅色逾時卡片（.overdue）與「已等 N 分」提醒，沒有聲音。
   // 防誤動：重繪會讓卡片往上跳，手指按下去和放開時可能不是同一張單
   const guard = createClickGuard();
 
@@ -419,28 +417,20 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // Andon：待送達停留超過門檻就整張變紅、響警示音（浮動提示只在吧台頁）。
+  // Andon：待送達停留超過門檻就整張變紅（浮動提示只在吧台頁，也沒有聲音）。
   // 門檻與計時基準都沿用 common.js，和原本吧台頁的那一類完全相同。
   function updateAndon() {
-    let fresh = 0; // 這一輪新變紅的張數，只用來決定要不要響警示音
-    // 灰卡只是殘影，不計時也不觸發警報
+    // 灰卡只是殘影，不計時也不變紅
     deliverList.querySelectorAll("li[data-id]:not(.card-leaving)").forEach((li) => {
       const state = andonState(li.dataset.status, li.dataset.ref);
       if (!state) return;
       const { minutes, limit, overdue } = state;
       li.querySelector(".elapsed").textContent = `已等 ${Math.floor(minutes)} / ${limit} 分`;
       li.classList.toggle("overdue", overdue);
-
-      const key = `${li.dataset.id}:${li.dataset.status}`;
-      if (overdue && !alerted.has(key)) {
-        alerted.add(key);
-        fresh += 1;
-      }
     });
-    if (fresh) playAlarm();
   }
 
-  // 總等待時間（下單到現在）。純顯示，不碰上面的超時判斷與警示音。
+  // 總等待時間（下單到現在）。純顯示，不碰上面的超時判斷。
   function updateTotalWait() {
     deliverList
       .querySelectorAll("li[data-id]:not(.card-leaving)")

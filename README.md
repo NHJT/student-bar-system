@@ -349,7 +349,7 @@ POST /api/history/settle             立刻結算今天（重複執行會覆蓋�
 
 警示跟著負責的人走：做酒的兩段在吧台頁，送酒的那一段在服務生頁。
 
-超時的卡片會變紅、跳出視窗並播放警示音；後台儀表板的訂單總覽也會把該列整列標紅。
+超時的卡片會變紅，吧台頁另外會在角落跳出小提示卡（沒有聲音）；後台儀表板的訂單總覽也會把該列整列標紅。
 要調整門檻請同時改 `frontend/js/common.js` 的 `ANDON_THRESHOLDS` 與
 `backend/routers/stats.py` 的 `ANDON_THRESHOLDS`（前者管前端標示，後者管
 後台儀表板的超時清單與 KPI）。

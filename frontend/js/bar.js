@@ -3,7 +3,7 @@
 // 後面的送酒與「待送達超時」警示由服務生頁負責。
 // 點卡片推進整張訂單；展開後可以單獨切換個別品項。
 // Andon：超時門檻見 common.js 的 ANDON_THRESHOLDS，
-//        超時除了卡片變紅，還會跳出視窗 + 播放警示音
+//        超時時卡片變紅，並在角落跳出小提示卡（沒有聲音）
 
 const NEXT_STATUS = { new: "preparing", preparing: "completed" };
 const NEXT_LABEL = { new: "開始製作 ▶", preparing: "完成 ✓" };
@@ -32,7 +32,6 @@ document.addEventListener("DOMContentLoaded", () => {
   const recipeBody = document.getElementById("recipe-body");
   let recipeOpen = false; // 酒譜預設收合
 
-  setupAudioUnlock();
   const showAndon = setupAndonToasts();
   // 防誤動：重繪會讓卡片往上跳，手指按下去和放開時可能不是同一張單
   const guard = createClickGuard();
@@ -118,13 +117,10 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     });
 
-    if (fresh.length) {
-      showAndon(fresh);
-      playAlarm();
-    }
+    if (fresh.length) showAndon(fresh);
   }
 
-  // 總等待時間（下單到現在）。純顯示，不碰上面的超時判斷與警示音。
+  // 總等待時間（下單到現在）。純顯示，不碰上面的超時判斷。
   function updateTotalWait() {
     document
       .querySelectorAll(".order-queue li[data-id]:not(.card-leaving)")

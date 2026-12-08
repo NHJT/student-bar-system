@@ -81,7 +81,7 @@ const ANDON_THRESHOLDS = {
 };
 
 // 總等待時間（placed_at 到現在）變警示色的門檻，單位分鐘。
-// 這是純顯示用的，和 ANDON_THRESHOLDS 無關，不會觸發紅底、彈窗或警示音。
+// 這是純顯示用的，和 ANDON_THRESHOLDS 無關，不會觸發紅底或彈窗。
 const TOTAL_WAIT_WARN = 20;
 
 // 從下單到現在（或到 endedAt）的總分鐘數。
@@ -125,50 +125,9 @@ function orderAndonState(order) {
   return andonState(order.status, order[field] ?? order.placed_at);
 }
 
-// ---------- Andon 警示音（Web Audio 產生嗶聲，不需外部音檔）----------
-// 吧台頁與服務生頁共用：吧台管「未開始」「製作中」，服務生管「待送達」
-let audioCtx = null;
-
-function ensureAudio() {
-  if (!audioCtx) {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return null;
-    audioCtx = new Ctx();
-  }
-  if (audioCtx.state === "suspended") audioCtx.resume();
-  return audioCtx;
-}
-
-function playAlarm(beeps = 3) {
-  const ctx = ensureAudio();
-  if (!ctx || ctx.state !== "running") return false;
-  for (let i = 0; i < beeps; i++) {
-    const start = ctx.currentTime + i * 0.28;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "square";
-    osc.frequency.value = 880;
-    // 淡入淡出，避免爆音
-    gain.gain.setValueAtTime(0.0001, start);
-    gain.gain.exponentialRampToValueAtTime(0.25, start + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.2);
-    osc.connect(gain).connect(ctx.destination);
-    osc.start(start);
-    osc.stop(start + 0.22);
-  }
-  return true;
-}
-
-// 瀏覽器要求先有使用者互動才能播音；第一次點擊時解鎖並隱藏提示
-function setupAudioUnlock(hintId = "sound-hint") {
-  const hint = document.getElementById(hintId);
-  const unlock = () => {
-    const ctx = ensureAudio();
-    if (ctx && ctx.state === "running" && hint) hint.hidden = true;
-  };
-  document.addEventListener("click", unlock, { once: true });
-  document.addEventListener("keydown", unlock, { once: true });
-}
+// 超時只用畫面提醒（卡片變紅、計時字樣、吧台頁的小提示卡），不發出任何聲音。
+// 以前這裡有用 Web Audio 產生嗶聲的程式，和「點畫面任一處以啟用警示音」的
+// 解鎖監聽，已經整段拿掉；不要再加回來。
 
 // ---------------------------------------------------------------------------
 // 防誤動：避免「手指按下去的那張單」和「放開時真正按到的那張單」不是同一張。

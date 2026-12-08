@@ -36,11 +36,25 @@ body {
 /* ---------- 共用版面 ---------- */
 .topbar {
   display: flex; justify-content: space-between; align-items: center;
+  /* 窄螢幕放不下時，右邊整組換到標題下一行，而不是被擠出畫面 */
+  flex-wrap: wrap; gap: .5rem .75rem;
   padding: .75rem 1.25rem; background: var(--panel);
   border-bottom: 1px solid var(--border);
 }
-.topbar-right { display: flex; align-items: center; gap: .75rem; }
+/* 標題可以縮，右邊那一組不縮 */
+.topbar h1 { min-width: 0; overflow-wrap: anywhere; }
+.topbar-right {
+  display: flex; align-items: center; gap: .5rem .75rem;
+  flex-wrap: wrap; justify-content: flex-end; margin-left: auto;
+}
 .topbar .btn { text-decoration: none; }
+/* 連線狀態＋「回主選單」：三個分頁都一樣，永遠同一列、垂直置中，
+   不拆開、不換行。整組在標題右邊；太窄時整組換到下一行靠右 */
+.topbar-conn {
+  display: flex; align-items: center; gap: .6rem;
+  flex: none; margin-left: auto; white-space: nowrap;
+}
+.btn-home { flex: none; }
 .ws-status { font-size: .85rem; color: var(--muted); }
 .ws-status.connected { color: var(--ok); }
 .ws-status.disconnected { color: var(--danger); }
@@ -276,7 +290,6 @@ form input, form select,
   }
 }
 
-.sound-hint { font-size: .8rem; color: var(--warning); margin-right: .75rem; }
 .queue-col h2 small { color: var(--muted); font-weight: 400; font-size: .75rem; }
 
 /* 歷史頁的逐筆訂單表格（唯讀） */
@@ -580,7 +593,7 @@ form input, form select,
 .order-queue li.overdue .elapsed { color: var(--danger); font-weight: 700; }
 .elapsed { color: var(--muted); }
 /* 總等待時間（placed_at 到現在）。和「已等 X / Y 分」並列，不取代它。
-   純顯示用，不影響 Andon 的紅底／彈窗／警示音。 */
+   純顯示用，不影響 Andon 的紅底／彈窗。 */
 .total-wait { color: var(--muted); font-size: .8rem; white-space: nowrap; }
 .total-wait.total-wait-warn { color: var(--danger); font-weight: 700; }
 
