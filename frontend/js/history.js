@@ -142,7 +142,7 @@ document.addEventListener("DOMContentLoaded", () => {
     countLabel.textContent = `（保留最近 ${data.limit} 個營業日，目前 ${data.days.length} 筆）`;
     if (data.days.length === 0) {
       list.innerHTML =
-        '<li class="placeholder">尚無歷史資料。每天 23:59 結算，當天有訂單才會留下紀錄。</li>';
+        '<li class="placeholder">尚無歷史資料。每天凌晨 05:01 結算前一個營業夜，有訂單才會留下紀錄。</li>';
       return;
     }
     list.innerHTML = data.days
@@ -178,7 +178,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   load();
-  // 結算完成時（每天 23:59）自動更新列表
+  // 結算完成時（每天 05:01）自動更新列表
   connectWebSocket((msg) => {
     if (msg.event === "day_settled") load();
   });

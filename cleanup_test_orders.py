@@ -32,7 +32,8 @@
 
 單一營業日模式的刪除範圍
 ------------------------
-指定那一天的 order_groups（placed_at::date，和每日結算用的是同一個定義）、
+指定那一天的 order_groups（營業日，凌晨 5 點換日，和每日結算用同一個定義，
+見 backend/business_day.py）、
 底下的 order_items 與 order_events，加上 historical_orders 與 daily_summary
 裡 business_date 等於那一天的資料。只動這一天，前後都不受影響。
 
@@ -58,8 +59,17 @@ import os
 import sys
 from datetime import date
 
-from sqlalchemy import text
+from sqlalchemy import text as _sa_text
 from sqlalchemy.engine import Connection
+
+
+def text(sql: str):
+    """sqlalchemy.text，先把 {BD} 換成營業日運算式（見下方單一營業日模式的說明）。"""
+    if "{BD}" in sql:
+        from backend.business_day import business_date_sql
+
+        sql = sql.replace("{BD}", business_date_sql("placed_at"))
+    return _sa_text(sql)
 
 # ---------------------------------------------------------------------------
 # 刪除界線。寫死在這裡是刻意的：一次性腳本，不給參數調整以免誤用。
@@ -107,17 +117,17 @@ TABLES = list(_SURVEY)
 # ---------------------------------------------------------------------------
 # 單一營業日模式（--date）。
 #
-# 營業日的定義和每日結算完全一樣：placed_at::date。連線的 session timezone
-# 由 backend.database 設成 APP_TIMEZONE，所以這裡的 ::date 就是台北時間的日期，
-# 不會因為機器時區不同而抓錯一天。
+# 營業日的定義和每日結算完全一樣（backend/business_day.py，凌晨 5 點換日，
+# SQL 自己帶時區，不依賴連線的 session 時區）。下面的 SQL 先寫 {BD} 佔位，
+# 用的時候才換成實際運算式：backend 要等確認有 DATABASE_URL 之後才能 import。
 # ---------------------------------------------------------------------------
 _DAY_IN_GROUPS = (
     "group_id IN (SELECT id FROM order_groups "
-    "WHERE placed_at::date = CAST(:day AS date))"
+    "WHERE {BD} = CAST(:day AS date))"
 )
 
 _DAY_WHERE = {
-    "order_groups": "placed_at::date = CAST(:day AS date)",
+    "order_groups": "{BD} = CAST(:day AS date)",
     "order_items": _DAY_IN_GROUPS,
     "order_events": _DAY_IN_GROUPS,
     "historical_orders": "business_date = CAST(:day AS date)",
@@ -171,7 +181,7 @@ def _order_scope(day) -> tuple[str, dict]:
     """要刪的訂單條件與參數。day=None 是時間界線模式。"""
     if day is None:
         return "placed_at < CAST(:cutoff AS timestamptz)", dict(_PARAMS)
-    return "placed_at::date = CAST(:day AS date)", {"day": day}
+    return "{BD} = CAST(:day AS date)", {"day": day}
 
 
 def _groups_sql(group_where: str) -> str:
@@ -330,14 +340,14 @@ def survey_day(conn: Connection, day) -> dict:
     span = conn.execute(
         text(
             "SELECT MIN(placed_at) AS first_at, MAX(placed_at) AS last_at "
-            "FROM order_groups WHERE placed_at::date = CAST(:day AS date)"
+            "FROM order_groups WHERE {BD} = CAST(:day AS date)"
         ),
         {"day": day},
     ).fetchone()
     keep = conn.execute(
         text(
             "SELECT COUNT(*) FROM order_groups "
-            "WHERE placed_at::date <> CAST(:day AS date)"
+            "WHERE {BD} <> CAST(:day AS date)"
         ),
         {"day": day},
     ).scalar()
@@ -351,7 +361,7 @@ def survey_day(conn: Connection, day) -> dict:
 
 
 def report_day(plan: dict, day) -> int:
-    print(f"刪除範圍：營業日 {day} 當天（placed_at::date / business_date）")
+    print(f"刪除範圍：營業日 {day}（凌晨 5 點換日）")
     print()
     print(f"{'資料表':<20}{'筆數':>8}")
     print("─" * 30)

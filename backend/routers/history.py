@@ -163,7 +163,7 @@ def download_orders_csv(business_date: str, db: Connection = Depends(get_db)):
 
 @router.post("/settle")
 async def settle_now():
-    """手動執行一次今日結算（排程每天 23:59 會自動跑）。
+    """手動結算目前這個營業日（排程每天 05:01 會自動結算前一個營業夜）。
 
     同一天重複執行會覆蓋既有紀錄，不會產生重複資料。
     """

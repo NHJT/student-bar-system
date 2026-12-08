@@ -1,6 +1,7 @@
 """每日結算排程。
 
-每天 23:59（APP_TIMEZONE 當地時間）自動跑一次結算。
+每天 05:01（APP_TIMEZONE 當地時間）結算剛結束的營業夜。營業日是凌晨 5 點換日
+（backend/business_day.py），過了午夜才收尾的單也算同一晚，所以等換日後才結算。
 railway.toml 固定單一副本，所以只會有一個排程器在跑；
 就算日後開多副本，結算是以 business_date 覆寫的，重複執行也不會產生重複資料。
 """
@@ -18,8 +19,8 @@ from backend.ws import manager
 
 logger = logging.getLogger("uvicorn.error")
 
-SETTLE_HOUR = 23
-SETTLE_MINUTE = 59
+SETTLE_HOUR = 5
+SETTLE_MINUTE = 1
 
 _scheduler: AsyncIOScheduler | None = None
 
@@ -27,7 +28,7 @@ _scheduler: AsyncIOScheduler | None = None
 async def run_daily_settlement() -> None:
     """排程進入點。資料庫操作丟到執行緒，避免卡住事件迴圈。"""
     try:
-        result = await asyncio.to_thread(summary.settle_today)
+        result = await asyncio.to_thread(summary.settle_previous)
     except Exception:
         logger.exception("每日結算失敗")
         return

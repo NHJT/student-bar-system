@@ -15,6 +15,7 @@ cleanup_test_orders.py   # 一次性：清除測試訂單與歷史資料，依�
 backfill_history_notes.py # 一次性：把已結算日子的備註補回 historical_orders.notes
 set_drink_prices.py      # 一次性：批次設定酒單價格
 export_recipes.py        # 唯讀：把酒單／酒譜／原料匯出成 CSV 到 exports/（只做 SELECT）
+check_business_day_shift.py # 唯讀：列出改成凌晨 5 點換日後，營業日會變的訂單
 backend/
   main.py          # FastAPI 進入點（含 WebSocket 端點、靜態檔掛載）
   database.py      # SQLAlchemy 連線（讀 DATABASE_URL）與資料表初始化
@@ -25,7 +26,8 @@ backend/
   inventory.py     # 配方庫存連動（下單扣料/取消退料/補貨警示），寫庫存異動紀錄
   substitutions.py # 換酒：可替換群組的規則、點單驗證、每杯換酒紀錄
   summary.py       # 每日結算：彙總寫進 daily_summary，原始訂單存 historical_orders
-  scheduler.py     # 每天 23:59 觸發結算的排程
+  scheduler.py     # 每天 05:01 結算前一個營業夜的排程
+  business_day.py  # 營業日（凌晨 5 點換日）的唯一定義，全系統共用
   ws.py            # WebSocket 連線管理
   routers/
     drinks.py      # 飲料 API
@@ -264,15 +266,20 @@ INTEGER 時，送出文字桌號會在 INSERT 時拋 `InvalidTextRepresentation`
 
 ## 每日結算與歷史數據
 
-每天 **23:59**（`APP_TIMEZONE` 當地時間）排程會自動結算當日營運數字，寫進
-`daily_summary`。當天沒有任何訂單就跳過不存，不會留下空白紀錄。
+**營業日是凌晨 5 點換日**（`APP_TIMEZONE` 當地時間，定義在 `backend/business_day.py`，
+全系統共用）：週五 19:00 開店、收尾拖到週六 01:30 的單，都算週五那個營業日。
+服務生頁的清單、後台 KPI、每日結算、`cleanup_test_orders.py --date` 都用這一個定義。
+
+每天 **05:01** 排程會結算剛結束的那個營業夜，寫進 `daily_summary`。
+當天沒有任何訂單就跳過不存，不會留下空白紀錄。歷史數據頁的「立刻結算」
+則是結算目前這個營業日（重複執行會覆蓋同一天）。
 
 儲存的欄位：日期、總訂單數、總售出杯數、平均製作時間、最長等待時間（下單到
 送達）、超時訂單數、訂單修改率、未付款數、各飲品售出數量。最多保留 **90 個
 營業日**，寫入新紀錄後會把超出的最舊紀錄刪掉。
 
 結算不會刪除任何訂單，原始紀錄完整保留。儀表板的「訂單總覽」與 KPI 只統計
-**今天**的訂單（`GET /api/orders?today=true`），所以跨過午夜後畫面自然歸零。
+**本營業日**的訂單（`GET /api/orders?today=true`），所以跨過午夜後畫面自然歸零。
 吧台與服務生頁面不加這個條件，跨夜還沒做完的訂單才不會從佇列消失。
 
 ### 原始訂單紀錄
@@ -305,7 +312,7 @@ POST /api/history/settle             立刻結算今天（重複執行會覆蓋�
 後台儀表板右上角的「查看歷史數據」進入 `/history.html`，點任一營業日可展開
 當日明細與熱門飲品前三名。
 
-服務若在 23:59 前後重啟就會錯過排程，因此**啟動時會自動補結算**兩種情況的過去日期：
+服務若在 05:01 前後重啟就會錯過排程，因此**啟動時會自動補結算**兩種情況的過去日期：
 
 - 有訂單但沒有彙總紀錄（錯過排程）
 - 有彙總但沒有原始訂單紀錄（那天是加入 `historical_orders` 之前結算的）
@@ -425,6 +432,7 @@ POST /api/history/settle             立刻結算今天（重複執行會覆蓋�
 | 生效日 | 變更內容 | 提出者 | 影響的統計口徑 |
 |---|---|---|---|
 | 2026-10-29（部署日） | 服務生端移除數量選擇，**一杯酒就是一張訂單**，新單的 `quantity` 恆為 1；同一桌點多杯會建立多張單 | 現場工作人員 | `total_orders` 變多；`drinks_sold`（總杯數）不變；`avg_prep_minutes`、`max_wait_minutes`、`edit_rate` 的分母變大，與 10/16 之前的資料不可直接比較 |
+| 部署日（待補） | **全系統統一營業日**：每日結算、後台 KPI、`cleanup_test_orders.py --date` 都改用凌晨 5 點換日（台北時間，`backend/business_day.py`）；結算排程由 23:59 改為 05:01 結算前一個營業夜 | 店主 | 只影響 00:00–08:00（台北）下的單：以前依連線時區被分到 UTC 或台北的日曆日，現在歸到前一個營業夜。19:00–22:00 營業時段的單分桶不變。**已存的結算與歷史訂單不重算**；部署前先跑 `check_business_day_shift.py` 確認哪些訂單會變 |
 | 部署日（待補） | 服務生頁改以**營業日**（凌晨 5 點換日）篩選顯示，前一營業日的單不再長期停留在畫面上 | 店主 | **只影響畫面，不影響任何統計**：每日結算仍用自然日 `placed_at::date`，`daily_summary` 與 `historical_orders` 的口徑完全不變。兩者在 00:00–05:00 會不一致，但那段時間不營業 |
 | 部署日（待補） | 訂單**建立時就是已付款**（客人在櫃檯付完錢才點單），建單與標記付款在同一個 transaction；吧台只顯示已付款的單 | 店主 | 新資料的 `payment_completed_at` 與 `placed_at` 幾乎相同，兩者差值（客人多久後才結帳）**不再具有分析意義**；`daily_summary.unpaid_orders` 新資料恆為 0。舊資料的付款時間仍晚於下單時間，差值照舊有意義。CSV 欄位沒有變動 |
 | 2026-10-27 | 吧台／外帶／站位的訂單可由吧台一鍵「完成並送出」 | 現場工作人員 | 這類訂單的 `completed_at` 與 `delivered_at` 幾乎同時；CSV 新增推導欄 `delivered_by`（不是資料表欄位） |
@@ -438,30 +446,16 @@ POST /api/history/settle             立刻結算今天（重複執行會覆蓋�
 `backfill_history_notes.py`，它只填補原本就是 `NULL` 的 `notes` 欄，
 不改動任何既有數值。
 
-### 已知限制：結算的分桶日期實際上是 UTC 日期
+### 已修正：結算的分桶日期曾經實際上是 UTC 日期
 
 `database.py` 在建立連線時用 `SET TIME ZONE` 把連線時區設成 `APP_TIMEZONE`，
 但那是**交易型指令**：連線還回連線池時的 rollback 會把它還原成伺服器預設的
-UTC。結果是每條連線只有第一次取用是當地時區，之後都是 UTC。
+UTC。改版前每日結算用 `placed_at::date` 分桶，所以實際上大多是以 UTC 日期分桶，
+台北 00:00–07:59 下的單會被歸到前一天。
 
-因此每日結算的 `placed_at::date`（`summary.py`）**實際上是以 UTC 日期分桶**，
-`cleanup_test_orders.py --date` 的營業日判斷同理。
-
-| 下單時間（台北） | 分桶到 |
-|---|---|
-| 19:00–22:00（正常營業時段） | 當天 ✅ 與台北日期一致 |
-| 08:00–23:59 | 當天 ✅ |
-| **00:00–07:59** | **前一天** ⚠️ |
-
-**對目前的營運沒有實際影響**：營業時間 19:00–22:00 台北等於 11:00–14:00 UTC，
-同一個日期。只有在台北凌晨 0 點到 8 點之間下的單會被歸到前一天。
-
-未修正是刻意的——修正會改變未來結算的分桶日期，屬於每日結算邏輯的變動。
-要修的話是在 `create_engine` 加 `connect_args={"options": "-c timezone=..."}`，
-那是連線參數層級的設定，不會被 rollback 還原。
-
-服務生頁的**營業日篩選不受這個限制影響**：`orders.py` 的營業日 SQL 自己帶
-`AT TIME ZONE`，不依賴連線的 session 時區。
+改版後結算、KPI、`cleanup_test_orders.py` 全部改用 `backend/business_day.py`，
+SQL 自己帶 `AT TIME ZONE`，不再依賴連線的 session 時區。改版前已經結算的資料
+沒有重算，口徑差異見上方「統計口徑變更」。
 
 ## 開發順序
 

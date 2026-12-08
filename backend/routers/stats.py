@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from backend.business_day import TODAY_SQL, business_date_sql
 from backend.database import get_db, rows_to_dicts
 
 router = APIRouter(prefix="/api/stats", tags=["stats"])
@@ -15,8 +16,9 @@ ANDON_THRESHOLDS = {
     "completed": 10,  # 完成後未送達
 }
 
-# 連線的 session timezone 已設為 APP_TIMEZONE，所以這裡的日期比較就是「當地日期」
-_TODAY = "placed_at::date = NOW()::date"
+# 本營業日（凌晨 5 點換日，見 backend/business_day.py）
+_TODAY = f"{business_date_sql('placed_at')} = {TODAY_SQL}"
+_TODAY_G = f"{business_date_sql('g.placed_at')} = {TODAY_SQL}"  # 有 JOIN 時用
 
 # 各狀態的 Andon 計時基準（與吧台頁相同：算「在目前這一站停留多久」）
 _REF_TS = """
@@ -51,7 +53,7 @@ def get_stats(db: Connection = Depends(get_db)):
         f"""
         SELECT COALESCE(SUM(i.quantity), 0)
         FROM order_items i JOIN order_groups g ON g.id = i.group_id
-        WHERE g.{_TODAY} AND i.status != 'cancelled'
+        WHERE {_TODAY_G} AND i.status != 'cancelled'
         """
     )
     cancelled_today = one(
@@ -88,7 +90,7 @@ def get_stats(db: Connection = Depends(get_db)):
                 FROM order_items i
                 JOIN order_groups g ON g.id = i.group_id
                 JOIN drinks d ON d.id = i.drink_id
-                WHERE g.{_TODAY} AND i.status != 'cancelled'
+                WHERE {_TODAY_G} AND i.status != 'cancelled'
                 GROUP BY i.drink_id, d.name ORDER BY qty DESC, d.name LIMIT 5
                 """
             )

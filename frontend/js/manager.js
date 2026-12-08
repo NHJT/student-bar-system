@@ -146,7 +146,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   async function refreshOrders() {
-    // 只看今天：每日 23:59 結算後，儀表板的訂單總覽就會歸零重新開始
+    // 只看本營業日：凌晨 5 點換日後，儀表板的訂單總覽就會歸零重新開始
     const orders = await apiGet("/orders?today=true");
 
     // 各狀態統計 + 未付款數

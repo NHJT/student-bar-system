@@ -50,7 +50,7 @@ async def lifespan(app: FastAPI):
     try:
         with engine.connect() as conn:
             # 看 order_groups：orders 在多品項改版時已經拆掉，拿它判斷會永遠是 False，
-            # 連帶讓下面的補結算與 23:59 排程不會啟動
+            # 連帶讓下面的補結算與 05:01 結算排程不會啟動
             ready = conn.execute(
                 text("SELECT to_regclass('public.order_groups')")
             ).scalar()
@@ -67,7 +67,7 @@ async def lifespan(app: FastAPI):
         logger.error("無法連線資料庫: %s", exc)
 
     if ready:
-        # 服務在 23:59 前後重啟會錯過排程，啟動時補結算遺漏的日期
+        # 服務在 05:01 前後重啟會錯過排程，啟動時補結算遺漏的日期
         try:
             summary.backfill_missing()
         except Exception:

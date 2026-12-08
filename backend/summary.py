@@ -1,7 +1,8 @@
-"""每日結算：把當日營運數字寫進 daily_summary。
+"""每日結算：把一個營業日的營運數字寫進 daily_summary。
 
-排程每天 23:59 執行一次；當天沒有任何訂單就跳過不存。
-原始訂單不會被刪除，儀表板只是改為只顯示「今天」的資料。
+營業日是凌晨 5 點換日（backend/business_day.py），排程在 05:01 結算剛結束的
+那個營業夜；當天沒有任何訂單就跳過不存。
+原始訂單不會被刪除，儀表板只是改為只顯示「本營業日」的資料。
 """
 
 import json
@@ -11,6 +12,7 @@ from datetime import date
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from backend.business_day import TODAY_SQL, business_date_sql
 from backend.database import engine, rows_to_dicts, substitutions_ready
 from backend.routers.stats import ANDON_THRESHOLDS
 
@@ -18,6 +20,11 @@ logger = logging.getLogger("uvicorn.error")
 
 # 最多保留幾個營業日的歷史資料
 HISTORY_LIMIT = 90
+
+# 訂單所屬的營業日（凌晨 5 點換日）。以前用 placed_at::date，會依連線的
+# session 時區變成 UTC 或當地的日期，而且是午夜換日；改版後全系統共用同一個定義
+_BD = business_date_sql("placed_at")
+_BD_G = business_date_sql("g.placed_at")
 
 # 當日各項數字。Andon 門檻是「每一站」各自的停留時間，
 # 只有兩端時間戳都存在才算得出來，所以沒做完的那一站不列入超時統計。
@@ -53,8 +60,8 @@ _DAY_NUMBERS = text(
             WHERE payment_status = 'unpaid' AND status <> 'cancelled'
         )::int AS unpaid_orders
     FROM order_groups g
-    WHERE placed_at::date = :business_date
-    """
+    WHERE {bd} = :business_date
+    """.replace("{bd}", _BD)
 )
 
 _DAY_TOP_DRINKS = text(
@@ -63,10 +70,10 @@ _DAY_TOP_DRINKS = text(
     FROM order_items i
     JOIN order_groups g ON g.id = i.group_id
     JOIN drinks d ON d.id = i.drink_id
-    WHERE g.placed_at::date = :business_date AND i.status <> 'cancelled'
+    WHERE {bd_g} = :business_date AND i.status <> 'cancelled'
     GROUP BY d.name
     ORDER BY qty DESC, d.name
-    """
+    """.replace("{bd_g}", _BD_G)
 )
 
 _UPSERT = text(
@@ -100,7 +107,7 @@ _SNAPSHOT_ORDERS_SQL = """
         placed_at, started_at, completed_at, delivered_at,
         payment_status, payment_completed_at, is_modified, modify_count
     )
-    SELECT g.placed_at::date, g.id, g.table_number,
+    SELECT {bd_g}, g.id, g.table_number,
            COALESCE((SELECT string_agg(d.name || ' x' || i.quantity, ' | '
                                        ORDER BY i.id)
                      FROM order_items i JOIN drinks d ON d.id = i.drink_id
@@ -114,7 +121,7 @@ _SNAPSHOT_ORDERS_SQL = """
            g.payment_status, g.payment_completed_at,
            g.edit_count > 0, g.edit_count
     FROM order_groups g
-    WHERE g.placed_at::date = :business_date
+    WHERE {bd_g} = :business_date
 """
 
 # 各品項的備註組成一串，沒寫備註的品項略過；整張都沒有就是 NULL
@@ -145,8 +152,10 @@ _NOTES_WITH_SWAPS = """
               AND ((i.special_request IS NOT NULL AND btrim(i.special_request) <> '')
                    OR sw.swaps IS NOT NULL))"""
 
-_SNAPSHOT_ORDERS = text(_SNAPSHOT_ORDERS_SQL.format(notes=_NOTES_PLAIN))
-_SNAPSHOT_ORDERS_WITH_SWAPS = text(_SNAPSHOT_ORDERS_SQL.format(notes=_NOTES_WITH_SWAPS))
+_SNAPSHOT_ORDERS = text(_SNAPSHOT_ORDERS_SQL.format(notes=_NOTES_PLAIN, bd_g=_BD_G))
+_SNAPSHOT_ORDERS_WITH_SWAPS = text(
+    _SNAPSHOT_ORDERS_SQL.format(notes=_NOTES_WITH_SWAPS, bd_g=_BD_G)
+)
 
 
 def _trim_to_limit(conn: Connection) -> int:
@@ -230,11 +239,22 @@ def settle_day(conn: Connection, business_date: date) -> dict | None:
 
 
 def settle_today() -> dict | None:
-    """結算今天（排程每天 23:59 呼叫）。"""
+    """結算目前這個營業日（後台「立刻結算」用；重複執行會覆蓋同一天）。"""
     with engine.connect() as conn:
-        today = conn.execute(text("SELECT NOW()::date")).scalar()
-        result = settle_day(conn, today)
-        conn.commit()
+        today = conn.execute(text(f"SELECT {TODAY_SQL}")).scalar()
+        return _settle_and_log(conn, today)
+
+
+def settle_previous() -> dict | None:
+    """結算剛結束的營業日（排程每天 05:01 呼叫，那時已經換到新的營業日）。"""
+    with engine.connect() as conn:
+        day = conn.execute(text(f"SELECT {TODAY_SQL} - 1")).scalar()
+        return _settle_and_log(conn, day)
+
+
+def _settle_and_log(conn: Connection, day: date) -> dict | None:
+    result = settle_day(conn, day)
+    conn.commit()
     if result:
         logger.info(
             "每日結算完成 %s：訂單 %s 筆、售出 %s 杯",
@@ -243,14 +263,14 @@ def settle_today() -> dict | None:
             result["drinks_sold"],
         )
     else:
-        logger.info("今日沒有訂單，略過結算")
+        logger.info("營業日 %s 沒有訂單，略過結算", day)
     return result
 
 
 def backfill_missing() -> list[str]:
     """補結算過去日期，兩種情況都補：
 
-    1. 有訂單但沒有彙總紀錄：服務在 23:59 前後重啟或部署時錯過排程。
+    1. 有訂單但沒有彙總紀錄：服務在 05:01 前後重啟或部署時錯過排程。
     2. 有彙總但沒有原始訂單紀錄：那天是加入 historical_orders 之前結算的。
        原始訂單一直都留在 orders 裡，重跑一次就能補齊。
 
@@ -261,17 +281,17 @@ def backfill_missing() -> list[str]:
         missing = conn.execute(
             text(
                 """
-                SELECT DISTINCT placed_at::date AS business_date
+                SELECT DISTINCT {bd} AS business_date
                 FROM order_groups
-                WHERE placed_at::date < NOW()::date
-                  AND placed_at::date > NOW()::date - :limit
+                WHERE {bd} < {today}
+                  AND {bd} > {today} - :limit
                   AND (
-                    placed_at::date NOT IN (SELECT business_date FROM daily_summary)
-                    OR placed_at::date NOT IN (
+                    {bd} NOT IN (SELECT business_date FROM daily_summary)
+                    OR {bd} NOT IN (
                         SELECT DISTINCT business_date FROM historical_orders)
                   )
                 ORDER BY business_date
-                """
+                """.replace("{bd}", _BD).replace("{today}", TODAY_SQL)
             ),
             {"limit": HISTORY_LIMIT},
         ).fetchall()

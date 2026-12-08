@@ -11,8 +11,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from backend import inventory, substitutions
+from backend.business_day import TODAY_SQL, business_date_sql
 from backend.database import (
-    APP_TIMEZONE,
     get_db,
     row_to_dict,
     rows_to_dicts,
@@ -66,29 +66,9 @@ STATUS_TIMESTAMP = {
     "delivered": "delivered_at",
 }
 
-# 營業日的切換時間：凌晨 5 點。營業是 19:00–22:00，結算 23:59 跑完之後
-# 到清晨這段收尾時間（洗杯、補單）仍然算同一個營業夜，5 點之後才換日。
-#
-# 注意：這只是畫面上「哪些單還算今天的」用的切點，每日結算仍然用自然日
-# （summary.py 的 placed_at::date），兩者在 00:00–05:00 會不一致，但那段
-# 時間不營業，實務上不會有訂單落在那裡。改結算的定義會動到歷史資料口徑，
-# 所以刻意不動。
-BUSINESS_DAY_START_HOUR = 5
-
-# 營業日由後端算：前端不碰瀏覽器時間，裝置時鐘跑掉也不會看到錯的清單。
-#
-# 時區寫在 SQL 裡（AT TIME ZONE），不依賴連線的 session timezone。
-# database.py 是在連線建立時下 SET TIME ZONE，但那是交易型指令，連線還回
-# 連線池時的 rollback 會把它還原成伺服器預設（UTC），所以只有每條連線的
-# 第一次取用是對的。這裡自己帶時區，什麼時候被呼叫結果都一樣。
-# APP_TIMEZONE 在 database.py 匯入時就驗證過是合法時區名稱。
-_LOCAL = f"AT TIME ZONE '{APP_TIMEZONE}'"
-_BUSINESS_DATE = (
-    f"((placed_at {_LOCAL}) - interval '{BUSINESS_DAY_START_HOUR} hours')::date"
-)
-_TODAY_BUSINESS_DATE = (
-    f"((NOW() {_LOCAL}) - interval '{BUSINESS_DAY_START_HOUR} hours')::date"
-)
+# 營業日（凌晨 5 點換日）的定義集中在 backend/business_day.py，全系統共用
+_BUSINESS_DATE = business_date_sql("placed_at")
+_TODAY_BUSINESS_DATE = TODAY_SQL
 
 _SELECT_GROUP = (
     "SELECT *, "
@@ -184,7 +164,8 @@ def list_orders(
 ):
     """訂單列表，可用 ?status=new&table_number=3&payment_status=paid&today=true 過濾。
 
-    today=true 只回傳今天下單的訂單，經理儀表板用它做到「每日結算後顯示歸零」；
+    today=true 只回傳本營業日（凌晨 5 點換日）的訂單，後台儀表板用它做到
+    「換日後顯示歸零」；
     吧台與服務生不加這個條件，跨過午夜還沒做完的訂單才不會從佇列消失。
 
     payment_status 是吧台頁在用的：客人在櫃檯付完錢才點單，所以吧台只做
@@ -205,7 +186,7 @@ def list_orders(
         conditions.append("payment_status = :payment_status")
         params["payment_status"] = payment_status
     if today:
-        conditions.append("placed_at::date = NOW()::date")
+        conditions.append(f"{_BUSINESS_DATE} = {_TODAY_BUSINESS_DATE}")
     if business_day:
         # 本營業日的單，外加任何還沒結清的（未送達或未付款）——
         # 前一晚沒處理完的單不能因為換日就從畫面上消失，不然永遠掛著。
@@ -480,12 +461,13 @@ def _revert_target(status: str) -> str:
 
 
 def _ensure_same_day(db: Connection, group_id: int, status: str) -> None:
-    """已送達的訂單只允許當日退回，避免改到已經結算過的資料。"""
+    """已送達的訂單只允許本營業日內退回，避免改到已經結算過的資料。"""
     if status not in REVERT_TODAY_ONLY:
         return
     today = db.execute(
         text(
-            "SELECT placed_at::date = NOW()::date FROM order_groups WHERE id = :id"
+            f"SELECT {_BUSINESS_DATE} = {_TODAY_BUSINESS_DATE} "
+            "FROM order_groups WHERE id = :id"
         ),
         {"id": group_id},
     ).scalar()
