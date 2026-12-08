@@ -168,3 +168,11 @@ class OrderStatusUpdate(BaseModel):
 
 class OrderPaymentUpdate(BaseModel):
     payment_status: str = "paid"  # unpaid / paid
+
+
+# ---------- history ----------
+class DayDeleteIn(BaseModel):
+    """刪除營業日。兩個欄位都必填：restock 沒有預設值，一定要使用者自己選。"""
+
+    confirm_date: str  # 使用者手動輸入的日期，要和網址上的營業日一樣
+    restock: bool      # True：測試資料，加回庫存；False：真實營業資料，只刪紀錄

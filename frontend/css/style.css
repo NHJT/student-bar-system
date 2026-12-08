@@ -746,6 +746,55 @@ td .group-select { display: block; width: 100%; margin-top: .3rem; font-size: .8
 }
 .history-actions .btn { text-decoration: none; }
 .history-hint { font-size: .8rem; color: var(--muted); }
+/* 摘要列＋右邊的刪除鈕。刪除鈕放在可點的摘要列外面，點它不會展開明細 */
+.history-head { display: flex; align-items: center; }
+.history-head .history-row { flex: 1 1 auto; min-width: 0; }
+.history-head > [data-delete-day] { flex: 0 0 auto; margin-right: .75rem; }
+
+/* ---------- 刪除營業日的確認視窗 ---------- */
+.delete-dialog {
+  width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 32px);
+  margin: auto; padding: 1.25rem; overflow: auto;
+  background: var(--panel); color: var(--text);
+  border: 1px solid var(--border); border-radius: 12px;
+}
+.delete-dialog::backdrop { background: rgba(0, 0, 0, .5); }
+.delete-dialog h2 { font-size: 1.1rem; margin-bottom: .75rem; }
+.delete-summary { font-size: .95rem; line-height: 1.6; }
+.delete-note { font-size: .82rem; color: var(--muted); line-height: 1.5; margin-top: .35rem; }
+.delete-blockers {
+  margin-top: .75rem; padding: .6rem .75rem; border-radius: 8px;
+  background: var(--tint-red); color: var(--danger); font-weight: 600; font-size: .9rem;
+}
+.delete-blockers p + p { margin-top: .35rem; }
+.delete-backup { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .9rem; }
+.delete-backup .btn { text-decoration: none; }
+.delete-options { border: 1px solid var(--border); border-radius: 8px; padding: .6rem .75rem; margin-top: .9rem; }
+.delete-options legend { font-size: .85rem; color: var(--muted); padding: 0 .3rem; }
+.delete-option {
+  display: flex; gap: .5rem; align-items: flex-start; padding: .45rem 0; margin: 0;
+  cursor: pointer; font-size: .9rem;
+}
+/* 視窗在 <form> 裡，通用的 form input 規則會把圓鈕撐成整列寬，這裡改回原生大小 */
+.delete-option input[type="radio"] {
+  display: inline-block; flex: 0 0 auto; width: auto; height: auto;
+  margin: .25rem 0 0; padding: 0;
+}
+.delete-option strong { display: block; font-size: .92rem; }
+.delete-option small { display: block; font-size: .8rem; color: var(--muted); margin-top: .15rem; line-height: 1.45; }
+.delete-restock {
+  margin-top: .6rem; padding: .5rem .75rem; border-radius: 8px;
+  background: var(--tint-blue); font-size: .88rem;
+}
+.delete-restock-list { list-style: none; margin-top: .25rem; }
+.delete-confirm-label { display: block; margin-top: .9rem; font-size: .88rem; }
+.delete-confirm-label input {
+  display: block; width: 100%; margin-top: .35rem; padding: .45rem .55rem;
+  border: 1px solid var(--border); border-radius: 8px; font-size: 1rem;
+  color: var(--text); background: var(--panel); font-variant-numeric: tabular-nums;
+}
+.delete-error { color: var(--danger); font-size: .88rem; margin-top: .6rem; min-height: 1em; }
+.delete-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
 
 /* 超時訂單整列標紅（與吧台 Andon 看板的 .overdue 同一個紅） */
 .row-overdue td { background: var(--tint-red); }

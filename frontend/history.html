@@ -21,7 +21,26 @@
         <li class="placeholder">載入中…</li>
       </ul>
     </section>
+
+    <!-- 刪除營業日的紀錄：哪一天、什麼時候、選了哪個選項、刪了幾張單 -->
+    <section class="panel">
+      <h2>刪除紀錄</h2>
+      <div id="deletion-log"><span class="placeholder">載入中…</span></div>
+    </section>
   </main>
+
+  <!-- 刪除營業日的確認視窗。內容由 history.js 依 delete-preview 的結果填入 -->
+  <dialog id="delete-dialog" class="delete-dialog" aria-labelledby="delete-title">
+    <form id="delete-form" method="dialog">
+      <h2 id="delete-title">刪除營業日</h2>
+      <div id="delete-body"></div>
+      <p id="delete-error" class="delete-error" role="alert"></p>
+      <div class="delete-actions">
+        <button type="button" id="delete-cancel" class="btn btn-small btn-ghost">取消</button>
+        <button type="submit" id="delete-confirm" class="btn btn-small btn-danger" disabled>確定刪除</button>
+      </div>
+    </form>
+  </dialog>
 
   <script src="/js/common.js"></script>
   <script src="/js/history.js"></script>

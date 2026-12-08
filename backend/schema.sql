@@ -201,3 +201,15 @@ CREATE TABLE IF NOT EXISTS historical_orders (
     modify_count         INTEGER     NOT NULL,
     PRIMARY KEY (business_date, order_id)
 );
+
+-- 後台「刪除營業日」的紀錄：誰也看得到哪一天被刪過、選了哪個選項。
+-- 沒有外鍵：被刪的那一天的資料已經不在了，紀錄本身要留著
+CREATE TABLE IF NOT EXISTS business_day_deletions (
+    id             SERIAL      PRIMARY KEY,
+    deleted_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    business_date  DATE        NOT NULL,
+    restocked      BOOLEAN     NOT NULL,  -- TRUE：測試資料，庫存已加回；FALSE：只刪紀錄
+    orders_deleted INTEGER     NOT NULL,
+    cups_deleted   INTEGER     NOT NULL,  -- 不含已取消的杯
+    revenue        INTEGER                -- 刪除當下這天的營業額（元）
+);

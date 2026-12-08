@@ -267,6 +267,10 @@ def pending_migrations() -> list[str]:
                 conn, "daily_summary", "revenue"
             ):
                 notes.append("daily_summary 還沒有 revenue 欄位，每日結算不會存營業額")
+            if table_exists(conn, "daily_summary") and not table_exists(
+                conn, "business_day_deletions"
+            ):
+                notes.append("還沒有 business_day_deletions 表，後台無法刪除營業日")
             if table_exists(conn, "ingredients") and not reorder_ready(conn):
                 notes.append("ingredients 還沒有補貨參數欄位，補貨建議不會顯示")
     except Exception:  # 連不上資料庫時交給呼叫端既有的錯誤處理

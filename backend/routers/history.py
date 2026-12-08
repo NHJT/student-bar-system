@@ -9,7 +9,7 @@ from fastapi.responses import Response
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from backend import summary
+from backend import day_delete, inventory, summary
 from backend.database import (
     DISPLAY_TZ,
     _column_exists,
@@ -17,6 +17,7 @@ from backend.database import (
     row_to_dict,
     rows_to_dicts,
 )
+from backend.models import DayDeleteIn
 from backend.ws import manager
 
 router = APIRouter(prefix="/api/history", tags=["history"])
@@ -48,6 +49,45 @@ def list_history(db: Connection = Depends(get_db)):
             db.execute(text(_select(db) + " ORDER BY d.business_date DESC"))
         ),
     }
+
+
+@router.get("/deletions")
+def list_deletions(db: Connection = Depends(get_db)):
+    """刪除營業日的紀錄，新的在前。要排在 /{business_date} 前面，才不會被當成日期。"""
+    return day_delete.list_deletions(db)
+
+
+def _parse_day(business_date: str) -> date:
+    try:
+        return date.fromisoformat(business_date)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="日期格式應為 YYYY-MM-DD")
+
+
+@router.get("/{business_date}/delete-preview")
+def delete_preview(business_date: str, db: Connection = Depends(get_db)):
+    """刪除前的確認內容：訂單數、杯數、營業額、會加回的原料，以及不能刪的原因。唯讀。"""
+    return day_delete.preview(db, _parse_day(business_date))
+
+
+@router.post("/{business_date}/delete")
+async def delete_business_day(
+    business_date: str, payload: DayDeleteIn, db: Connection = Depends(get_db)
+):
+    """刪除一個營業日的全部資料，全部在同一個 transaction，任何一步失敗就整個不算。"""
+    day = _parse_day(business_date)
+    try:
+        result = day_delete.delete_day(
+            db, day, confirm_date=payload.confirm_date, restock=payload.restock
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    await manager.broadcast({"event": "day_deleted", "business_date": day.isoformat()})
+    if result["ingredient_ids"]:
+        await inventory.broadcast_stock_events(db, manager, result["ingredient_ids"])
+    return result
 
 
 @router.get("/{business_date}/orders")

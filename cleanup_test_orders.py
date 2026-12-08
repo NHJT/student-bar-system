@@ -134,16 +134,6 @@ _DAY_WHERE = {
     "daily_summary": "business_date = CAST(:day AS date)",
 }
 
-# 刪除順序：先清掉指向 order_groups 的兩張子表，再刪訂單本身。
-# order_items 設了 ON DELETE CASCADE、order_events 沒設外鍵，
-# 兩張都明確先刪，一來不依賴 cascade，二來 rowcount 才報得出各表刪了幾筆。
-_DAY_DELETE_ORDER = [
-    "order_items",
-    "order_events",
-    "order_groups",
-    "historical_orders",
-    "daily_summary",
-]
 
 # 盤點時的顯示順序：訂單在前，結算產物在後
 _DAY_TABLES = [
@@ -174,93 +164,31 @@ def _day_tables(conn: Connection) -> list[str]:
 # ---------------------------------------------------------------------------
 # 庫存加回與換酒紀錄（兩種模式共用）。
 #
-# group_where 是挑出要刪的 order_groups 的條件，兩種模式各給各的；
-# 庫存異動紀錄同時看 group_id 與 order_item_id，任一個對上就算這批訂單的。
+# 實際的刪除與加回庫存在 backend/purge.py，和後台「刪除營業日」共用同一套；
+# 這裡只決定「哪一批訂單」（group_where）。backend 要等確認有 DATABASE_URL
+# 之後才能 import，所以都在函式裡面才載入。
 # ---------------------------------------------------------------------------
 def _order_scope(day) -> tuple[str, dict]:
     """要刪的訂單條件與參數。day=None 是時間界線模式。"""
     if day is None:
         return "placed_at < CAST(:cutoff AS timestamptz)", dict(_PARAMS)
-    return "{BD} = CAST(:day AS date)", {"day": day}
+    from backend.purge import scope_for_day
 
-
-def _groups_sql(group_where: str) -> str:
-    return f"SELECT id FROM order_groups WHERE {group_where}"
-
-
-def _movement_cond(group_where: str) -> str:
-    groups = _groups_sql(group_where)
-    return (
-        f"(group_id IN ({groups}) OR order_item_id IN "
-        f"(SELECT id FROM order_items WHERE group_id IN ({groups})))"
-    )
-
-
-def _restock_rows_sql(group_where: str) -> str:
-    """每個原料要加回多少：這批訂單在紀錄上的淨扣除量（只取淨額為負的）。"""
-    return f"""
-        SELECT m.ingredient_id,
-               MIN(m.ingredient_name) AS name, MIN(m.unit) AS unit,
-               -SUM(m.quantity) AS back,
-               (SELECT COUNT(*) FROM ingredients i WHERE i.id = m.ingredient_id) > 0
-                   AS still_exists
-        FROM stock_movements m
-        WHERE {_movement_cond(group_where)}
-          AND m.kind IN ('sale_deduct', 'cancel_return')
-        GROUP BY m.ingredient_id
-        HAVING SUM(m.quantity) < 0
-        ORDER BY name
-    """
+    return scope_for_day(day)
 
 
 def survey_stock(conn: Connection, day) -> dict:
     """盤點這批訂單的庫存加回量、庫存異動紀錄與換酒紀錄。純查詢。"""
-    from backend.database import _column_exists, table_exists
+    from backend import purge as shared
 
-    group_where, params = _order_scope(day)
-    groups = _groups_sql(group_where)
-    info = {
-        "ledger": table_exists(conn, "stock_movements"),
-        "subs": table_exists(conn, "order_item_substitutions"),
-        "restock": [],
-        "counts": {},
-    }
-    if info["ledger"]:
-        info["restock"] = [
-            dict(r)
-            for r in conn.execute(text(_restock_rows_sql(group_where)), params).mappings()
-        ]
-        info["counts"]["stock_movements"] = conn.execute(
-            text(f"SELECT COUNT(*) FROM stock_movements WHERE {_movement_cond(group_where)}"),
-            params,
-        ).scalar()
-    if info["subs"]:
-        info["counts"]["order_item_substitutions"] = conn.execute(
-            text(
-                "SELECT COUNT(*) FROM order_item_substitutions WHERE order_item_id IN "
-                f"(SELECT id FROM order_items WHERE group_id IN ({groups}))"
-            ),
-            params,
-        ).scalar()
-    # 沒有扣料紀錄的舊訂單：已取消的杯本來就退過料，不算
-    logged = (
-        "AND stock_logged IS NULL"
-        if _column_exists(conn, "order_items", "stock_logged")
-        else ""
-    )
-    info["legacy_items"] = conn.execute(
-        text(
-            f"SELECT COUNT(*) FROM order_items WHERE group_id IN ({groups}) "
-            f"AND status <> 'cancelled' {logged}"
-        ),
-        params,
-    ).scalar()
-    return info
+    return shared.survey(conn, *_order_scope(day))
 
 
 def link_tables(stock: dict) -> list[str]:
     """這次會一起刪的紀錄表（資料庫有的才算）。"""
-    return [t for t in ("stock_movements", "order_item_substitutions") if t in stock["counts"]]
+    from backend import purge as shared
+
+    return shared.link_tables(stock)
 
 
 def report_stock(stock: dict) -> int:
@@ -286,41 +214,15 @@ def report_stock(stock: dict) -> int:
 
 
 def restock_and_unlink(conn: Connection, day, stock: dict) -> dict:
-    """加回庫存，再刪掉這批訂單的庫存異動紀錄與換酒紀錄。
+    """加回庫存，再刪掉這批訂單的庫存異動紀錄與換酒紀錄（這支腳本一律加回）。
 
     必須在刪 order_items / order_groups 之前呼叫（條件要靠它們找出這批訂單）。
     不 commit，和刪訂單同一個 transaction。
     """
+    from backend import purge as shared
+
     group_where, params = _order_scope(day)
-    deleted = {}
-    if stock["ledger"]:
-        # ROUND 的寫法和 backend/inventory.py 扣料時相同，避免浮點誤差累積
-        conn.execute(
-            text(
-                f"""
-                UPDATE ingredients i
-                SET current_stock =
-                    ROUND((i.current_stock + r.back)::numeric, 3)::double precision
-                FROM ({_restock_rows_sql(group_where)}) r
-                WHERE i.id = r.ingredient_id
-                """
-            ),
-            params,
-        )
-        deleted["stock_movements"] = conn.execute(
-            text(f"DELETE FROM stock_movements WHERE {_movement_cond(group_where)}"),
-            params,
-        ).rowcount
-    if stock["subs"]:
-        deleted["order_item_substitutions"] = conn.execute(
-            text(
-                "DELETE FROM order_item_substitutions WHERE order_item_id IN "
-                "(SELECT id FROM order_items WHERE group_id IN "
-                f"({_groups_sql(group_where)}))"
-            ),
-            params,
-        ).rowcount
-    return deleted
+    return shared.restock_and_unlink(conn, group_where, params, stock, restock=True)
 
 
 def fmt_qty(n) -> str:
@@ -382,14 +284,21 @@ def report_day(plan: dict, day) -> int:
 
 
 def purge_day(conn: Connection, day, tables: list[str]) -> dict:
-    """實際刪除指定營業日的資料。呼叫端負責 commit / rollback。"""
-    return {
-        table: conn.execute(
+    """實際刪除指定營業日的資料。呼叫端負責 commit / rollback。
+
+    訂單本身（品項、退回紀錄、訂單）用 backend/purge.py 刪，和後台共用；
+    這裡再加上該日的結算紀錄。
+    """
+    from backend import purge as shared
+
+    deleted = shared.delete_orders(
+        conn, *_order_scope(day), {"events": "order_events" in tables}
+    )
+    for table in ("historical_orders", "daily_summary"):
+        deleted[table] = conn.execute(
             text(f"DELETE FROM {table} WHERE {_DAY_WHERE[table]}"), {"day": day}
         ).rowcount
-        for table in _DAY_DELETE_ORDER
-        if table in tables
-    }
+    return deleted
 
 
 def _fmt(value) -> str:
@@ -472,26 +381,12 @@ def report(plan: dict) -> int:
 def purge(conn: Connection) -> dict:
     """實際刪除。呼叫端負責 commit / rollback。
 
-    順序：先刪 order_items 再刪 order_groups。
-    order_items.group_id 雖然設了 ON DELETE CASCADE，但明確先刪明細，
-    一來不依賴 cascade 的行為，二來 rowcount 才報得出各表實際刪了幾筆。
+    訂單本身用 backend/purge.py 刪（和後台共用）。這個模式原本就不碰
+    order_events，維持原樣。
     """
-    deleted = {}
-    deleted["order_items"] = conn.execute(
-        text(
-            "DELETE FROM order_items WHERE group_id IN "
-            "(SELECT id FROM order_groups "
-            " WHERE placed_at < CAST(:cutoff AS timestamptz))"
-        ),
-        _PARAMS,
-    ).rowcount
-    deleted["order_groups"] = conn.execute(
-        text(
-            "DELETE FROM order_groups "
-            "WHERE placed_at < CAST(:cutoff AS timestamptz)"
-        ),
-        _PARAMS,
-    ).rowcount
+    from backend import purge as shared
+
+    deleted = shared.delete_orders(conn, *_order_scope(None), {"events": False})
     deleted["historical_orders"] = conn.execute(
         text(
             "DELETE FROM historical_orders "

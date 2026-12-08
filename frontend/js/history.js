@@ -151,8 +151,158 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
     list.innerHTML = data.days
-      .map((day) => `<li class="history-item">${summaryRow(day)}${detail(day)}</li>`)
+      .map((day) => `
+        <li class="history-item">
+          <div class="history-head">
+            ${summaryRow(day)}
+            <button class="btn btn-small btn-danger" data-delete-day="${escapeHtml(day.business_date)}"
+                    title="刪除這個營業日的全部資料">刪除</button>
+          </div>
+          ${detail(day)}
+        </li>`)
       .join("");
+  }
+
+  // ---------------- 刪除營業日 ----------------
+  // 防誤刪：先看這天會刪掉什麼、一定要自己選庫存加不加回（沒有預設）、
+  // 手動輸入日期才按得下去；未完成的單或正在營業的那天，後端直接拒絕。
+  const dialog = document.getElementById("delete-dialog");
+  const dialogBody = document.getElementById("delete-body");
+  const dialogTitle = document.getElementById("delete-title");
+  const dialogError = document.getElementById("delete-error");
+  const confirmBtn = document.getElementById("delete-confirm");
+  let pending = null; // 目前視窗裡的 delete-preview 結果
+
+  const nt = (v) => `NT$ ${Number(v ?? 0).toLocaleString("en-US")}`;
+
+  function previewHtml(p) {
+    const records = [];
+    if (p.records.stock_movements != null) records.push(`庫存異動紀錄 ${p.records.stock_movements} 筆`);
+    if (p.records.order_item_substitutions != null) records.push(`換酒紀錄 ${p.records.order_item_substitutions} 筆`);
+    if (p.settled) records.push("這天的結算紀錄");
+    const restock = p.restock.length
+      ? `<ul class="delete-restock-list">${p.restock
+          .map((r) => `<li>+ ${escapeHtml(r.name)} ${fmtQty(r.back)} ${escapeHtml(r.unit)}${
+            r.still_exists ? "" : "（原料已刪除，無法加回）"}</li>`)
+          .join("")}</ul>`
+      : '<p class="delete-note">庫存異動紀錄上，這天沒有需要加回的料。</p>';
+    return `
+      <p class="delete-summary">這天會刪掉：訂單 <strong>${p.orders}</strong> 張、
+        <strong>${p.cups}</strong> 杯，營業額 <strong>${nt(p.revenue)}</strong>。</p>
+      ${records.length ? `<p class="delete-note">連同 ${records.join("、")}一起刪除。</p>` : ""}
+      ${p.blockers.length
+        ? `<div class="delete-blockers">${p.blockers.map((b) => `<p>⛔ ${escapeHtml(b)}</p>`).join("")}</div>`
+        : `
+        <div class="delete-backup">
+          ${p.raw_orders > 0
+            ? `<a class="btn btn-small btn-ghost"
+                  href="/api/history/${encodeURIComponent(p.business_date)}/orders.csv" download>
+                 下載這天的資料（CSV）</a>
+               <span class="delete-note">刪除前建議先下載備份。</span>`
+            : '<span class="delete-note">這天結算時沒有保留原始訂單，沒有 CSV 可以下載。</span>'}
+        </div>
+        <fieldset class="delete-options">
+          <legend>庫存要不要加回？（一定要選一個）</legend>
+          <label class="delete-option">
+            <input type="radio" name="restock" value="1">
+            <span><strong>測試資料：刪除並把這些訂單用掉的庫存加回</strong>
+              <small>依庫存異動紀錄，把這天實際扣掉的量加回庫存；適合誤下或測試用的單。</small></span>
+          </label>
+          <label class="delete-option">
+            <input type="radio" name="restock" value="0">
+            <span><strong>真實營業資料：只刪紀錄，庫存不變</strong>
+              <small>酒真的用掉了，庫存維持現在的數字，只把這天的紀錄刪掉。</small></span>
+          </label>
+        </fieldset>
+        <div id="delete-restock" class="delete-restock" hidden>
+          <p>會加回這些原料：</p>
+          ${restock}
+          ${p.legacy_cups
+            ? `<p class="delete-note">其中 ${p.legacy_cups} 杯是升級前的舊訂單，沒有扣料紀錄，這些杯的料不會加回。</p>`
+            : ""}
+        </div>
+        <label class="delete-confirm-label">請手動輸入營業日 <strong>${escapeHtml(p.business_date)}</strong> 以確認刪除
+          <input type="text" id="delete-date-input" autocomplete="off" inputmode="numeric"
+                 placeholder="YYYY-MM-DD">
+        </label>`}`;
+  }
+
+  function choice() {
+    return dialogBody.querySelector('input[name="restock"]:checked')?.value;
+  }
+
+  function updateConfirm() {
+    const typed = document.getElementById("delete-date-input")?.value.trim();
+    const box = document.getElementById("delete-restock");
+    if (box) box.hidden = choice() !== "1";
+    confirmBtn.disabled = !pending?.deletable || choice() === undefined ||
+      typed !== pending.business_date;
+  }
+
+  async function openDelete(day) {
+    pending = null;
+    dialogTitle.textContent = `刪除營業日 ${day}`;
+    dialogBody.innerHTML = '<p class="placeholder">載入中…</p>';
+    dialogError.textContent = "";
+    confirmBtn.disabled = true;
+    dialog.showModal();
+    try {
+      pending = await apiGet(`/history/${encodeURIComponent(day)}/delete-preview`);
+      dialogBody.innerHTML = previewHtml(pending);
+    } catch (err) {
+      dialogBody.innerHTML = `<p class="delete-error">讀取失敗：${escapeHtml(err.message)}</p>`;
+    }
+    updateConfirm();
+  }
+
+  dialogBody.addEventListener("input", updateConfirm);
+  dialogBody.addEventListener("change", updateConfirm);
+  document.getElementById("delete-cancel").addEventListener("click", () => dialog.close());
+
+  document.getElementById("delete-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (confirmBtn.disabled || !pending) return;
+    confirmBtn.disabled = true;
+    dialogError.textContent = "";
+    try {
+      const result = await apiSend("POST", `/history/${encodeURIComponent(pending.business_date)}/delete`, {
+        confirm_date: document.getElementById("delete-date-input").value.trim(),
+        restock: choice() === "1",
+      });
+      dialog.close();
+      await Promise.all([load(), loadDeletions()]);
+      alert(`已刪除 ${result.business_date}：訂單 ${result.deleted.order_groups} 張` +
+        (result.restocked ? "，庫存已加回。" : "，庫存不變。"));
+    } catch (err) {
+      dialogError.textContent = `沒有刪除：${err.message}`;
+      updateConfirm();
+    }
+  });
+
+  // 刪除紀錄
+  const logBox = document.getElementById("deletion-log");
+  async function loadDeletions() {
+    let rows;
+    try {
+      rows = await apiGet("/history/deletions");
+    } catch (err) {
+      logBox.innerHTML = `<span class="placeholder">讀取失敗：${escapeHtml(err.message)}</span>`;
+      return;
+    }
+    logBox.innerHTML = rows.length
+      ? `<div class="table-scroll"><table class="history-table">
+           <thead><tr><th>刪除時間</th><th>營業日</th><th>選項</th><th>訂單</th><th>杯數</th><th>營業額</th></tr></thead>
+           <tbody>${rows.map((r) => `
+             <tr>
+               <td>${escapeHtml(r.deleted_at.slice(0, 16).replace("T", " "))}</td>
+               <td>${escapeHtml(r.business_date)}</td>
+               <td>${r.restocked ? "測試資料（庫存已加回）" : "真實營業資料（庫存不變）"}</td>
+               <td>${r.orders_deleted}</td>
+               <td>${r.cups_deleted}</td>
+               <td>${r.revenue == null ? "－" : nt(r.revenue)}</td>
+             </tr>`).join("")}</tbody>
+         </table></div>`
+      : '<span class="placeholder">沒有刪除過任何營業日</span>';
   }
 
   // 點整列展開／收合（鍵盤也可操作）
@@ -171,6 +321,11 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   list.addEventListener("click", (e) => {
+    const del = e.target.closest("[data-delete-day]");
+    if (del) {
+      openDelete(del.dataset.deleteDay);
+      return;
+    }
     const row = e.target.closest(".history-row");
     if (row) toggle(row);
   });
@@ -183,8 +338,13 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   load();
-  // 結算完成時（每天 05:01）自動更新列表
+  loadDeletions();
+  // 結算完成時（每天 05:01）、或別台裝置刪除營業日時，自動更新列表
   connectWebSocket((msg) => {
     if (msg.event === "day_settled") load();
+    if (msg.event === "day_deleted") {
+      load();
+      loadDeletions();
+    }
   });
 });
