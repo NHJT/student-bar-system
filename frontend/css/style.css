@@ -43,18 +43,23 @@ body {
 }
 /* 標題可以縮，右邊那一組不縮 */
 .topbar h1 { min-width: 0; overflow-wrap: anywhere; }
-.topbar-right {
-  display: flex; align-items: center; gap: .5rem .75rem;
-  flex-wrap: wrap; justify-content: flex-end; margin-left: auto;
-}
 .topbar .btn { text-decoration: none; }
 /* 連線狀態＋「回主選單」：三個分頁都一樣，永遠同一列、垂直置中，
-   不拆開、不換行。整組在標題右邊；太窄時整組換到下一行靠右 */
+   不拆開、不換行。整組在標題右邊；太窄時整組換到下一行靠右。
+   後台頁在兩者中間多一顆「查看歷史數據」 */
 .topbar-conn {
   display: flex; align-items: center; gap: .6rem;
   flex: none; margin-left: auto; white-space: nowrap;
 }
 .btn-home { flex: none; }
+/* 手機：後台頁這一組有三樣東西，加上最長的狀態字（「資料更新失敗，重試中」）
+   在 320–360px 會超出畫面。只在窄螢幕收一點間距與字級，讓它永遠排得下一列 */
+@media (max-width: 420px) {
+  .topbar { padding: .6rem .75rem; }
+  .topbar-conn { gap: .4rem; }
+  .topbar-conn .ws-status { font-size: .75rem; }
+  .topbar-conn .btn-small { padding: .25rem .45rem; font-size: .72rem; }
+}
 .ws-status { font-size: .85rem; color: var(--muted); }
 .ws-status.connected { color: var(--ok); }
 .ws-status.disconnected { color: var(--danger); }
