@@ -10,21 +10,33 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from backend import summary
-from backend.database import DISPLAY_TZ, get_db, row_to_dict, rows_to_dicts
+from backend.database import (
+    DISPLAY_TZ,
+    _column_exists,
+    get_db,
+    row_to_dict,
+    rows_to_dicts,
+)
 from backend.ws import manager
 
 router = APIRouter(prefix="/api/history", tags=["history"])
 
 # raw_orders：該日留存的原始訂單筆數。舊版結算的日子沒有原始紀錄，
 # 前端據此決定要不要顯示「下載 CSV」，避免點了得到壞掉的檔案。
+# revenue：營業額，這個欄位出現之前結算的日子是 null；還沒跑 migration 時整欄都是 null
 _SELECT = """
     SELECT d.business_date, d.total_orders, d.drinks_sold, d.avg_prep_minutes,
            d.max_wait_minutes, d.overdue_orders, d.edit_rate, d.unpaid_orders,
-           d.top_drinks, d.created_at,
+           d.top_drinks, d.created_at, {revenue} AS revenue,
            (SELECT COUNT(*) FROM historical_orders h
             WHERE h.business_date = d.business_date)::int AS raw_orders
     FROM daily_summary d
 """
+
+
+def _select(db: Connection) -> str:
+    has = _column_exists(db, "daily_summary", "revenue")
+    return _SELECT.replace("{revenue}", "d.revenue" if has else "NULL::int")
 
 
 @router.get("")
@@ -33,7 +45,7 @@ def list_history(db: Connection = Depends(get_db)):
     return {
         "limit": summary.HISTORY_LIMIT,
         "days": rows_to_dicts(
-            db.execute(text(_SELECT + " ORDER BY d.business_date DESC"))
+            db.execute(text(_select(db) + " ORDER BY d.business_date DESC"))
         ),
     }
 
@@ -63,7 +75,7 @@ def list_history_orders(business_date: str, db: Connection = Depends(get_db)):
 @router.get("/{business_date}")
 def get_history(business_date: str, db: Connection = Depends(get_db)):
     row = db.execute(
-        text(_SELECT + " WHERE d.business_date = :d"), {"d": business_date}
+        text(_select(db) + " WHERE d.business_date = :d"), {"d": business_date}
     ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="這一天沒有歷史紀錄")

@@ -806,6 +806,10 @@ th { color: var(--muted); font-weight: 600; }
 .stat-tile .stat-value { font-size: 1.6rem; font-weight: 600; margin-top: .15rem; }
 .stat-tile.stat-warn { border-color: var(--danger); }
 .stat-tile.stat-warn .stat-value { color: var(--danger); }
+/* 數字底下的小註記（例如營業額沒算進去的未定價杯數） */
+.stat-tile .stat-note {
+  display: block; font-size: .75rem; font-weight: 400; color: var(--muted); margin-top: .15rem;
+}
 
 /* ---------- 儀表板：熱門品項長條 ---------- */
 /* 每一列各自是一個 grid，名稱欄若用 auto 會跟著自己那列的文字長度伸縮，

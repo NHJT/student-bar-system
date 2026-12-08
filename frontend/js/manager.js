@@ -110,7 +110,12 @@ document.addEventListener("DOMContentLoaded", () => {
       kpiTile("今日訂單", s.today_orders),
       kpiTile("售出杯數", s.drinks_sold),
       kpiTile("平均製作時間", s.avg_prep_minutes == null ? "－" : `${s.avg_prep_minutes} 分`),
-      kpiTile("未付款", s.unpaid, s.unpaid > 0),
+      // 原本的「未付款」格。未付款仍看得到：下方訂單總覽的統計列與每列的付款欄
+      kpiTile(
+        "今日營業額",
+        `NT$ ${s.revenue.toLocaleString("en-US")}` +
+          (s.unpriced_cups ? `<small class="stat-note">另有 ${s.unpriced_cups} 杯未定價未計入</small>` : "")
+      ),
       kpiTile("超時訂單", s.overdue.length, s.overdue.length > 0),
       kpiTile("訂單修改率", `${s.edit_rate}%`, s.edited_orders > 0),
     ].join("");

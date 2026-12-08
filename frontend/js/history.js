@@ -5,6 +5,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const countLabel = document.getElementById("history-count");
 
   const fmtMinutes = (v) => (v == null ? "－" : `${fmtQty(v)} 分`);
+  // 營業額：這個欄位出現之前結算的日子是 null
+  const fmtRevenue = (v) => (v == null ? "－" : `NT$ ${Number(v).toLocaleString("en-US")}`);
 
   // 摘要列：日期、訂單數、售出杯數、平均製作時間
   function summaryRow(day) {
@@ -13,6 +15,7 @@ document.addEventListener("DOMContentLoaded", () => {
         <strong class="history-date">${escapeHtml(day.business_date)}</strong>
         <span>訂單 <strong>${day.total_orders}</strong></span>
         <span>售出 <strong>${day.drinks_sold}</strong> 杯</span>
+        <span>營業額 <strong>${fmtRevenue(day.revenue)}</strong></span>
         <span class="history-prep">平均製作 ${fmtMinutes(day.avg_prep_minutes)}</span>
         <span class="history-toggle">展開 ▾</span>
       </div>`;
@@ -28,6 +31,8 @@ document.addEventListener("DOMContentLoaded", () => {
             <div class="stat-value">${day.total_orders}</div></div>
           <div class="stat-tile"><div class="stat-label">售出杯數</div>
             <div class="stat-value">${day.drinks_sold}</div></div>
+          <div class="stat-tile"><div class="stat-label">營業額</div>
+            <div class="stat-value">${fmtRevenue(day.revenue)}</div></div>
           <div class="stat-tile"><div class="stat-label">平均製作時間</div>
             <div class="stat-value">${fmtMinutes(day.avg_prep_minutes)}</div></div>
           <div class="stat-tile"><div class="stat-label">最長等待時間</div>

@@ -6,6 +6,7 @@ from sqlalchemy.engine import Connection
 
 from backend.business_day import TODAY_SQL, business_date_sql
 from backend.database import get_db, rows_to_dicts
+from backend.revenue import day_revenue
 
 router = APIRouter(prefix="/api/stats", tags=["stats"])
 
@@ -64,6 +65,9 @@ def get_stats(db: Connection = Depends(get_db)):
         f"SELECT COUNT(*) FROM order_groups "
         f"WHERE {_TODAY} AND payment_status = 'unpaid' AND status != 'cancelled'"
     )
+
+    # 今日營業額：和每日結算用同一個函式（backend/revenue.py）
+    revenue = day_revenue(db)
 
     # 輸入錯誤率量測：今日被改過的訂單數與總修改次數
     edited_orders = one(f"SELECT COUNT(*) FROM order_groups WHERE {_TODAY} AND edit_count > 0")
@@ -127,6 +131,8 @@ def get_stats(db: Connection = Depends(get_db)):
         "drinks_sold": drinks_sold,
         "cancelled_today": cancelled_today,
         "unpaid": unpaid,
+        "revenue": revenue["revenue"],  # 本營業日已付款訂單的營業額（元）
+        "unpriced_cups": revenue["unpriced_cups"],  # 沒有定價、沒算進營業額的杯數
         "avg_prep_minutes": float(avg_prep) if avg_prep is not None else None,
         "edited_orders": edited_orders,
         "total_edits": total_edits,

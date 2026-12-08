@@ -163,7 +163,10 @@ CREATE TABLE IF NOT EXISTS daily_summary (
     edit_rate        DOUBLE PRECISION NOT NULL,  -- 被修改過的訂單占比（%）
     unpaid_orders    INTEGER          NOT NULL,
     top_drinks       JSONB            NOT NULL,  -- [{"name": ..., "qty": n}, ...] 由多到少
-    created_at       TIMESTAMPTZ      NOT NULL DEFAULT NOW()
+    created_at       TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
+    -- 營業額（元）。和後台「今日營業額」同一個算法（backend/revenue.py）。
+    -- 這個欄位出現之前結算的日子是 NULL，不回頭重算
+    revenue          INTEGER
 );
 
 -- 每日結算時另存一份當日訂單原始紀錄，供事後自行計算指標

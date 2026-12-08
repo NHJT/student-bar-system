@@ -13,7 +13,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from backend.business_day import TODAY_SQL, business_date_sql
-from backend.database import engine, rows_to_dicts, substitutions_ready
+from backend.database import _column_exists, engine, rows_to_dicts, substitutions_ready
+from backend.revenue import day_revenue
 from backend.routers.stats import ANDON_THRESHOLDS
 
 logger = logging.getLogger("uvicorn.error")
@@ -216,6 +217,15 @@ def settle_day(conn: Connection, business_date: date) -> dict | None:
         _UPSERT,
         {**record, "top_drinks": json.dumps(top_drinks, ensure_ascii=False)},
     )
+    # 營業額另外寫：還沒跑 migration、沒有 revenue 欄位的資料庫照常結算其他數字
+    record["revenue"] = None
+    if _column_exists(conn, "daily_summary", "revenue"):
+        record["revenue"] = day_revenue(conn, business_date)["revenue"]
+        conn.execute(
+            text("UPDATE daily_summary SET revenue = :revenue "
+                 "WHERE business_date = :business_date"),
+            {"revenue": record["revenue"], "business_date": business_date},
+        )
 
     # 原始訂單紀錄整日重存一次，重跑同一天不會產生重複
     conn.execute(

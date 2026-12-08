@@ -139,6 +139,8 @@ _MIGRATIONS = [
      "INTEGER REFERENCES substitute_groups (id) ON DELETE SET NULL"),
     # 這一杯扣的料有沒有記進 stock_movements。既有訂單一律 NULL（舊訂單）
     ("order_items", "stock_logged", "BOOLEAN"),
+    # 每日結算的營業額。這個欄位出現之前結算的日子一律 NULL，不回頭重算
+    ("daily_summary", "revenue", "INTEGER"),
 ]
 
 
@@ -244,6 +246,10 @@ def pending_migrations() -> list[str]:
                 notes.append("還沒有 stock_movements 表，下單照常扣庫存，但不會記錄庫存異動")
             if table_exists(conn, "ingredients") and not substitutions_ready(conn):
                 notes.append("還沒有換酒相關的資料表，換酒功能不會出現")
+            if table_exists(conn, "daily_summary") and not _column_exists(
+                conn, "daily_summary", "revenue"
+            ):
+                notes.append("daily_summary 還沒有 revenue 欄位，每日結算不會存營業額")
     except Exception:  # 連不上資料庫時交給呼叫端既有的錯誤處理
         return []
     return notes
