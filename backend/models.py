@@ -68,6 +68,13 @@ class IngredientUpdate(BaseModel):
     is_unlimited: Optional[bool] = None
     # 明確送 null 代表「移出群組」；沒送這個欄位就不動
     substitute_group_id: Optional[int] = None
+    # 補貨計算的參數；明確送 null 代表清空（改回預設值或視為缺少）
+    bottle_ml: Optional[float] = None
+    bottle_price: Optional[float] = None
+    order_cost: Optional[float] = None
+    holding_rate: Optional[float] = None
+    lead_time_nights: Optional[int] = None
+    service_level: Optional[int] = None
 
 
 class SubstituteGroupCreate(BaseModel):

@@ -6,7 +6,13 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 
 from backend import inventory
-from backend.database import get_db, row_to_dict, rows_to_dicts, substitutions_ready
+from backend.database import (
+    get_db,
+    reorder_ready,
+    row_to_dict,
+    rows_to_dicts,
+    substitutions_ready,
+)
 from backend.models import IngredientCreate, IngredientUpdate, StockAdjust
 from backend.ws import manager
 
@@ -35,6 +41,35 @@ def _check_group(db: Connection, group_id: int | None) -> None:
     ).scalar()
     if not found:
         raise HTTPException(status_code=400, detail="找不到這個可替換群組")
+
+
+_REORDER_FIELDS = (
+    "bottle_ml", "bottle_price", "order_cost",
+    "holding_rate", "lead_time_nights", "service_level",
+)
+
+
+def _check_reorder_params(db: Connection, fields: dict) -> None:
+    """補貨參數的檢查。null 一律允許（清空）。資料庫還沒有這些欄位時回 503。"""
+    given = {k: v for k, v in fields.items() if k in _REORDER_FIELDS}
+    if not given:
+        return
+    if not reorder_ready(db):
+        raise HTTPException(
+            status_code=503, detail="資料庫還沒有補貨參數欄位，請先執行 init_db.py"
+        )
+    rules = {
+        "bottle_ml": (lambda v: v > 0, "每瓶容量要大於 0"),
+        "bottle_price": (lambda v: v >= 0, "每瓶單價不可為負數"),
+        "order_cost": (lambda v: v >= 0, "每次訂購成本不可為負數"),
+        "holding_rate": (lambda v: 0 < v <= 100, "年持有成本率要在 0～100% 之間"),
+        "lead_time_nights": (lambda v: v >= 1, "前置時間至少 1 個營業夜"),
+        "service_level": (lambda v: v in (90, 95, 99), "服務水準只能是 90、95 或 99"),
+    }
+    for name, value in given.items():
+        ok, message = rules[name]
+        if value is not None and not ok(value):
+            raise HTTPException(status_code=400, detail=message)
 
 
 @router.get("")
@@ -111,6 +146,7 @@ async def update_ingredient(
             fields[name] = fields[name].strip()
     if "substitute_group_id" in fields:
         _check_group(db, fields["substitute_group_id"])
+    _check_reorder_params(db, fields)
 
     sets = ", ".join(f"{name} = :{name}" for name in fields)
     try:

@@ -277,6 +277,41 @@ document.addEventListener("DOMContentLoaded", () => {
           <button class="btn btn-small btn-primary" data-save-stock="${i.id}">儲存</button>
           <button class="btn btn-small btn-ghost" data-cancel-stock="1">取消</button>
         </td>
+      </tr>
+      ${reorderParamsRow(i)}`;
+  }
+
+  // 補貨計算的參數，編輯時接在原料那一列下面。全部可以留空：
+  // 持有成本率、前置時間、服務水準空白時用預設值；單價、訂購成本、容量空白時
+  // 補貨建議只算安全庫存和補貨點。資料庫還沒升級（沒有這些欄位）時不顯示
+  function reorderParamsRow(i) {
+    if (!("bottle_ml" in i)) return "";
+    const num = (field, label, attrs) => `
+      <label class="reorder-param">${label}
+        <input type="number" class="stock-input" data-field="${field}"
+               value="${i[field] ?? ""}" ${attrs}>
+      </label>`;
+    const level = i.service_level ?? "";
+    return `
+      <tr class="row-editing row-reorder-params" data-editing-params="${i.id}">
+        <td colspan="5">
+          <div class="reorder-params">
+            <span class="reorder-params-title">補貨計算參數（可留空）</span>
+            ${num("bottle_ml", `每瓶容量（${escapeHtml(i.unit)}）`, 'step="any" min="0" placeholder="例：700"')}
+            ${num("bottle_price", "每瓶單價（元）", 'step="any" min="0"')}
+            ${num("order_cost", "每次訂購成本（元）", 'step="any" min="0" placeholder="運費、跑一趟"')}
+            ${num("holding_rate", "年持有成本率（%）", 'step="any" min="0" max="100" placeholder="20"')}
+            ${num("lead_time_nights", "前置時間（營業夜）", 'step="1" min="1" placeholder="1"')}
+            <label class="reorder-param">服務水準
+              <select class="stock-input" data-field="service_level">
+                <option value="" ${level === "" ? "selected" : ""}>預設 95%</option>
+                ${[[90, "1.28"], [95, "1.65"], [99, "2.33"]]
+                  .map(([v, z]) => `<option value="${v}" ${level === v ? "selected" : ""}>${v}%（z = ${z}）</option>`)
+                  .join("")}
+              </select>
+            </label>
+          </div>
+        </td>
       </tr>`;
   }
 
@@ -377,6 +412,15 @@ document.addEventListener("DOMContentLoaded", () => {
         // 資料庫還沒升級時沒有群組欄位，不送，免得整筆存不進去
         const groupSel = tr.querySelector('[data-field="group"]');
         if (groupSel) payload.substitute_group_id = groupSel.value ? Number(groupSel.value) : null;
+        // 補貨參數在下一列；留空送 null（清空）
+        const params = stockBody.querySelector(`[data-editing-params="${saveStock}"]`);
+        if (params) {
+          for (const f of ["bottle_ml", "bottle_price", "order_cost", "holding_rate",
+                           "lead_time_nights", "service_level"]) {
+            const raw = params.querySelector(`[data-field="${f}"]`).value.trim();
+            payload[f] = raw === "" ? null : Number(raw);
+          }
+        }
         await apiSend("PATCH", `/ingredients/${saveStock}`, payload);
         await closeStockEditor();
       }
@@ -409,6 +453,66 @@ document.addEventListener("DOMContentLoaded", () => {
       alert(`新增原料失敗：${err.message}`);
     }
   });
+
+  // ---------------- 補貨建議 ----------------
+  const reorderBody = document.getElementById("reorder-body");
+  const reorderIntro = document.getElementById("reorder-intro");
+  const reorderWindow = document.getElementById("reorder-window");
+  const reorderNpy = document.getElementById("reorder-npy");
+  const reorderOnly = document.getElementById("reorder-only");
+  let reorderData = null;
+
+  const qty = (v, unit) => (v == null ? "—" : `${fmtQty(Math.round(v * 10) / 10)} ${escapeHtml(unit)}`);
+
+  function reorderRow(r) {
+    const stock = `${fmtQty(r.current_stock)} ${escapeHtml(r.unit)}` +
+      (r.current_bottles == null ? "" : `<br><small>約 ${fmtQty(Math.round(r.current_bottles * 10) / 10)} 瓶</small>`);
+    let status = r.status;
+    if (r.status === "資料不足") status = `資料不足（已累積 ${r.nights} 晚，需 ${r.min_nights} 晚）`;
+    if (r.status === "缺少參數") status = `缺少參數（${r.missing.map(escapeHtml).join("、")}）`;
+    const nodata = r.status === "資料不足";
+    return `
+      <tr class="${r.should_reorder ? "row-low" : ""}">
+        <td>${escapeHtml(r.name)}</td>
+        <td>${stock}</td>
+        <td>${nodata ? "—" : qty(r.avg_per_night, r.unit)}</td>
+        <td>${nodata ? "—" : qty(r.safety_stock, r.unit)}</td>
+        <td>${nodata ? "—" : qty(r.reorder_point, r.unit)}</td>
+        <td>${r.should_reorder ? '<span class="badge badge-reorder">建議補貨</span>' : nodata ? "—" : "否"}</td>
+        <td>${nodata ? "—" : r.suggested_bottles == null ? "缺少參數" : `${r.suggested_bottles} 瓶`}</td>
+        <td class="reorder-status reorder-${r.status === "正常" ? "ok" : "warn"}">${status}</td>
+      </tr>`;
+  }
+
+  function renderReorder() {
+    if (!reorderData) return;
+    const d = reorderData;
+    if (!d.ready) {
+      reorderIntro.textContent = "資料庫還沒升級，補貨建議尚未啟用（請執行 python init_db.py）。";
+      reorderBody.innerHTML = "";
+      return;
+    }
+    reorderIntro.textContent =
+      `用量 = 庫存異動紀錄中的「${d.usage_kinds.join("」與「")}」淨額，依營業夜（凌晨 5 點換日）加總，` +
+      `取最近 ${d.window} 個有營業的晚上（目前累積 ${d.logged_nights} 晚）。` +
+      "試酒、員工飲用、打翻等非營業用量還沒有記錄，在那之前數字會偏低。";
+    const rows = reorderOnly.checked ? d.rows.filter((r) => r.should_reorder) : d.rows;
+    reorderBody.innerHTML = rows.length
+      ? rows.map(reorderRow).join("")
+      : `<tr><td colspan="8" class="placeholder">${
+          reorderOnly.checked ? "目前沒有建議補貨的原料" : "尚無資料"}</td></tr>`;
+  }
+
+  async function refreshReorder() {
+    const win = Math.max(8, Math.min(90, Math.round(Number(reorderWindow.value) || 12)));
+    const npy = Math.max(1, Math.min(366, Number(reorderNpy.value) || 30));
+    reorderData = await apiGet(`/reorder?window=${win}&nights_per_year=${npy}`);
+    renderReorder();
+  }
+
+  reorderWindow.addEventListener("change", refreshReorder);
+  reorderNpy.addEventListener("change", refreshReorder);
+  reorderOnly.addEventListener("change", renderReorder);
 
   async function closeStockEditor() {
     editingIngredient = null;
@@ -647,6 +751,7 @@ document.addEventListener("DOMContentLoaded", () => {
     refreshStats();
     refreshOrders();
     refreshStock();
+    refreshReorder();
     await refreshDrinks();
     await loadRecipe();
   }
@@ -660,6 +765,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     if (msg.event === "stock_alert" || msg.event?.startsWith("ingredient_") ||
         msg.event === "substitute_updated") refreshStock();
+    // 下單、取消都會動到庫存（推播 ingredient_updated），補貨建議跟著重算
+    if (msg.event?.startsWith("ingredient_")) refreshReorder();
     if (msg.event?.startsWith("drink_")) refreshDrinks();
     if (msg.event === "recipe_updated" && Number(msg.drink_id) === Number(recipeSelect.value)) {
       loadRecipe();

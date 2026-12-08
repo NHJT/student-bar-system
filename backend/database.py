@@ -113,6 +113,16 @@ def rows_to_dicts(result) -> list[dict]:
 # 舊資料庫升級用：(資料表, 欄位, 欄位定義)
 # schema.sql 是 CREATE TABLE IF NOT EXISTS，已存在的資料表不會自動長出新欄位，
 # 所以新增欄位時要同時登記在這裡。
+
+# 補貨計算的六個參數欄位（_MIGRATIONS 與 reorder_ready 共用）
+REORDER_COLUMNS = [
+    ("bottle_ml", "DOUBLE PRECISION"),
+    ("bottle_price", "DOUBLE PRECISION"),
+    ("order_cost", "DOUBLE PRECISION"),
+    ("holding_rate", "DOUBLE PRECISION"),
+    ("lead_time_nights", "INTEGER"),
+    ("service_level", "INTEGER"),
+]
 #
 # 下面兩筆是為了把「多品項改版」之前的舊 orders 表讀進來才保留的
 # （_data_migrations 會從這兩個欄位搬資料）。新建的資料庫沒有 orders 這張表，
@@ -141,6 +151,8 @@ _MIGRATIONS = [
     ("order_items", "stock_logged", "BOOLEAN"),
     # 每日結算的營業額。這個欄位出現之前結算的日子一律 NULL，不回頭重算
     ("daily_summary", "revenue", "INTEGER"),
+    # 補貨計算的參數（backend/reorder.py），全部可以留空，空的用程式裡的預設值
+    *[("ingredients", col, typ) for col, typ in REORDER_COLUMNS],
 ]
 
 
@@ -191,6 +203,11 @@ def substitutions_ready(conn: Connection) -> bool:
         and table_exists(conn, "order_item_substitutions")
         and _column_exists(conn, "ingredients", "substitute_group_id")
     )
+
+
+def reorder_ready(conn) -> bool:
+    """原料表有沒有補貨計算的參數欄位（還沒跑 init_db.py 的資料庫沒有）。"""
+    return all(_column_exists(conn, "ingredients", col) for col, _ in REORDER_COLUMNS)
 
 
 def _column_exists(conn: Connection, table: str, column: str) -> bool:
@@ -250,6 +267,8 @@ def pending_migrations() -> list[str]:
                 conn, "daily_summary", "revenue"
             ):
                 notes.append("daily_summary 還沒有 revenue 欄位，每日結算不會存營業額")
+            if table_exists(conn, "ingredients") and not reorder_ready(conn):
+                notes.append("ingredients 還沒有補貨參數欄位，補貨建議不會顯示")
     except Exception:  # 連不上資料庫時交給呼叫端既有的錯誤處理
         return []
     return notes

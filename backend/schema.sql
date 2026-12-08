@@ -29,7 +29,15 @@ CREATE TABLE IF NOT EXISTS ingredients (
     -- 取消勾選後可以接回原本的值（但那段期間沒有記錄，需要重新盤點）
     is_unlimited  BOOLEAN          NOT NULL DEFAULT FALSE,
     -- 屬於哪個可替換群組；不屬於任何群組就是 NULL。群組被刪掉時自動變回 NULL
-    substitute_group_id INTEGER REFERENCES substitute_groups (id) ON DELETE SET NULL
+    substitute_group_id INTEGER REFERENCES substitute_groups (id) ON DELETE SET NULL,
+    -- 補貨計算（backend/reorder.py）的參數，全部可以留空；空的用程式裡的預設值，
+    -- 或視為「缺少參數」。單位：容量同 unit（酒類是 ml），金額是元
+    bottle_ml        DOUBLE PRECISION,  -- 每瓶容量
+    bottle_price     DOUBLE PRECISION,  -- 每瓶單價
+    order_cost       DOUBLE PRECISION,  -- 每次訂購成本（運費、跑一趟的成本）
+    holding_rate     DOUBLE PRECISION,  -- 年持有成本率（%），空白 = 20
+    lead_time_nights INTEGER,           -- 前置時間（營業夜），空白 = 1
+    service_level    INTEGER            -- 服務水準 90／95／99（%），空白 = 95
 );
 
 -- 配方：一杯飲料需要哪些原料、各多少量

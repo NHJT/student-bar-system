@@ -99,6 +99,35 @@
     </section>
   </main>
 
+  <!-- 補貨建議：用量來自庫存異動紀錄，數據累積夠多晚才會有結果（backend/reorder.py） -->
+  <main class="layout-one-col">
+    <section class="panel" id="reorder-panel">
+      <h2>補貨建議</h2>
+      <p id="reorder-intro" class="reorder-intro">載入中…</p>
+      <div class="reorder-controls">
+        <label>最近 <input type="number" id="reorder-window" min="8" max="90" step="1" value="12"> 個營業夜</label>
+        <label>一年營業 <input type="number" id="reorder-npy" min="1" max="366" step="1" value="30"> 晚</label>
+        <label class="inline-check"><input type="checkbox" id="reorder-only"> 只顯示建議補貨</label>
+      </div>
+      <div class="table-scroll">
+        <table class="reorder-table">
+          <thead>
+            <tr><th>原料</th><th>目前庫存</th><th>每晚平均用量</th><th>安全庫存</th>
+                <th>補貨點</th><th>是否該補貨</th><th>建議一次買幾瓶</th><th>狀態</th></tr>
+          </thead>
+          <tbody id="reorder-body">
+            <tr><td colspan="8" class="placeholder">載入中…</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="reorder-foot">
+        安全庫存 = z × 每晚用量標準差 × √前置時間；補貨點 = 每晚平均用量 × 前置時間 + 安全庫存；
+        目前庫存 ≤ 補貨點就標「建議補貨」。建議一次買幾瓶 = 經濟訂購量（EOQ）無條件進位、至少 1 瓶。
+        參數在上方「原料管理」按「編輯」設定。無限制供應的原料不扣庫存，不列在這裡。
+      </p>
+    </section>
+  </main>
+
   <main class="layout-two-col">
     <!-- 飲品管理 -->
     <section class="panel">
