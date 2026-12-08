@@ -2,16 +2,94 @@
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
 
+/* ---------- 顏色 ----------
+   全站的顏色都只在這裡定義，各元件一律用 var(--…)，不要再寫死色碼。
+   白底是預設值；黑底只要在下面的 [data-theme="dark"] 覆寫同一組變數。
+   切換由 js/theme.js 設定 <html data-theme>，設定存在這台裝置的 localStorage。
+   ⚠ 新增元件時：白底、黑底兩種都要看過，不能出現黑字黑底或灰字深灰底。 */
 :root {
+  color-scheme: light;    /* 原生的下拉選單、捲軸、日期欄位跟著變色 */
   --bg: #f4f5f7;
   --panel: #ffffff;
   --text: #1f2430;
   --muted: #8a8f99;
-  --primary: #2f6fed;
+  --primary: #2f6fed;     /* 藍色的字、框線、長條圖 */
+  --primary-fill: #2f6fed;/* 實心藍底（主要按鈕、序號、張數徽章） */
+  --on-fill: #fff;        /* 實心色塊上的字 */
   --border: #e2e5ea;
   --danger: #d94141;      /* Andon 超時警示用 */
   --warning: #e8a13c;     /* 庫存警示用 */
   --ok: #3aa568;
+  --success: #2e7d32;     /* 操作成功提示的左框 */
+
+  /* 淡色底 */
+  --tint-blue: #f7f9ff;   /* 購物車、編輯中、滑過的列 */
+  --tint-subtle: #fbfcfe; /* 酒譜卡、已結清、無限制供應 */
+  --tint-gray: #fafafa;   /* 已取消的列 */
+  --tint-red: #fdecec;    /* 超時、未付款徽章、刪除鍵滑過 */
+  --tint-red-soft: #fff6f6;/* 未付款的訂單列 */
+  --tint-amber: #fdf6ec;  /* 庫存不足、製作中／已改徽章 */
+  --note-bg: #fff1dd;     /* 備註、前一營業日、金額差額 */
+  --note-text: #8a4a00;
+
+  /* 徽章底色 */
+  --badge-blue: #e7efff;
+  --badge-green: #e9f6ef;
+  --badge-gray: #eef0f3;
+  --badge-slate: #eef1f6;
+  --badge-red: #fdeeee;
+  --badge-sky: #eef4ff;
+
+  /* 浮動提示卡 */
+  --toast-bg: rgba(255, 255, 255, .88);
+  --toast-shadow: rgba(0, 0, 0, .18);
+
+  /* 主選單的白底／黑底切換鈕：白底時用深色按鈕，黑底時用淺色按鈕 */
+  --toggle-bg: #1f2430;
+  --toggle-text: #ffffff;
+  --toggle-border: #1f2430;
+  --toggle-shadow: rgba(0, 0, 0, .28);
+}
+
+/* 黑底。所有顏色都在白底的對應值上重新挑過，文字對底色的對比至少 4.5:1 */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #121419;
+  --panel: #1c1f27;
+  --text: #e7e9ee;
+  --muted: #a7aebb;
+  --primary: #8db1ff;
+  --primary-fill: #2f6fed;
+  --on-fill: #fff;
+  --border: #3b414e;
+  --danger: #ff7a7a;
+  --warning: #f2b65c;
+  --ok: #5fcb8f;
+  --success: #4caf50;
+
+  --tint-blue: #1f2637;
+  --tint-subtle: #20242d;
+  --tint-gray: #191c22;
+  --tint-red: #3c1e22;
+  --tint-red-soft: #2c1b1e;
+  --tint-amber: #352a17;
+  --note-bg: #3a2b12;
+  --note-text: #ffd79e;
+
+  --badge-blue: #1d2a48;
+  --badge-green: #163325;
+  --badge-gray: #2b303a;
+  --badge-slate: #2a2f39;
+  --badge-red: #3c1e22;
+  --badge-sky: #1d2a48;
+
+  --toast-bg: rgba(36, 40, 50, .95);
+  --toast-shadow: rgba(0, 0, 0, .6);
+
+  --toggle-bg: #f4f5f7;
+  --toggle-text: #1f2430;
+  --toggle-border: #ffffff;
+  --toggle-shadow: rgba(0, 0, 0, .7);
 }
 
 body {
@@ -22,7 +100,10 @@ body {
 }
 
 /* ---------- 首頁 ---------- */
-.landing { max-width: 640px; margin: 10vh auto; text-align: center; padding: 1rem; }
+.landing {
+  max-width: 640px; margin: 10vh auto; text-align: center;
+  padding: 1rem 1rem 6rem; /* 底部留給右下角的白底／黑底切換鈕 */
+}
 .landing h1 { margin-bottom: .5rem; }
 .role-links { display: flex; gap: 1rem; justify-content: center; margin-top: 2rem; flex-wrap: wrap; }
 .role-card {
@@ -32,6 +113,23 @@ body {
 }
 .role-card small { color: var(--muted); }
 .role-card:hover { border-color: var(--primary); }
+
+/* 白底／黑底切換鈕：只在主選單，固定在右下角。
+   白底時是深色按鈕、黑底時是淺色按鈕，再加邊框與陰影，不會和背景融在一起 */
+.theme-toggle {
+  position: fixed; z-index: 60;
+  right: 1rem; bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+  display: inline-flex; align-items: center;
+  padding: .65rem 1.1rem; border-radius: 999px;
+  font: inherit; font-size: .95rem; font-weight: 600; cursor: pointer;
+  background: var(--toggle-bg); color: var(--toggle-text);
+  border: 2px solid var(--toggle-border);
+  box-shadow: 0 4px 16px var(--toggle-shadow);
+}
+.theme-toggle:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
+/* 兩種文字都在按鈕裡，只顯示「按下去會變成的那一種」 */
+:root[data-theme="dark"] .theme-to-dark,
+:root:not([data-theme="dark"]) .theme-to-light { display: none; }
 
 /* ---------- 共用版面 ---------- */
 .topbar {
@@ -110,6 +208,12 @@ form input, form select,
 }
 
 
+/* 黑底時，沒有自己指定底色的輸入框與下拉選單也要跟著變深（白底時沿用原本的外觀） */
+:root[data-theme="dark"] :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+  background-color: var(--panel); color: var(--text); border-color: var(--border);
+}
+:root[data-theme="dark"] option { background-color: var(--panel); color: var(--text); }
+
 .btn {
   padding: .6rem 1.2rem; border: none; border-radius: 8px;
   font-size: 1rem; cursor: pointer;
@@ -119,20 +223,20 @@ form input, form select,
    .btn-ghost   白底藍字 → 修正用的次要動作（清空、修改、放棄）
    .btn-danger  白底紅字 → 不可逆的動作（取消訂單、刪除）
    .btn-small / .btn-action 只管尺寸，不帶顏色 */
-.btn-primary { background: var(--primary); color: #fff; }
+.btn-primary { background: var(--primary-fill); color: var(--on-fill); }
 
 .btn-small { padding: .25rem .6rem; font-size: .8rem; }
 .btn-ghost { background: transparent; color: var(--primary); border: 1px solid var(--border); }
 /* 刪除鍵用外框而非紅底：紅色填滿保留給 Andon 超時與庫存警示 */
 .btn-danger { background: transparent; color: var(--danger); border: 1px solid var(--border); }
-.btn-danger:hover { border-color: var(--danger); background: #fdecec; }
+.btn-danger:hover { border-color: var(--danger); background: var(--tint-red); }
 
 /* ---------- 服務生：本次訂單（購物車） ---------- */
 .cart-count { color: var(--muted); font-weight: 400; font-size: .8rem; }
 .cart-list { list-style: none; }
 .cart-item {
   padding: .6rem .75rem; margin-bottom: .5rem;
-  border: 1px solid var(--border); border-radius: 8px; background: #f7f9ff;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--tint-blue);
 }
 .cart-row { display: flex; align-items: center; gap: .5rem; }
 .cart-name { flex: 1; font-size: .95rem; }
@@ -140,7 +244,7 @@ form input, form select,
 .cart-seq {
   flex: 0 0 auto; min-width: 1.5rem; height: 1.5rem;
   display: flex; align-items: center; justify-content: center;
-  border-radius: 50%; background: var(--primary); color: #fff;
+  border-radius: 50%; background: var(--primary-fill); color: var(--on-fill);
   font-size: .75rem; font-weight: 600;
 }
 .cart-note {
@@ -205,7 +309,7 @@ form input, form select,
 }
 
 /* 這個表單不在 <form> 內，所以欄位樣式要自己寫一份 */
-.order-list li.editing { border-color: var(--primary); background: #f7f9ff; }
+.order-list li.editing { border-color: var(--primary); background: var(--tint-blue); }
 .edit-form label {
   display: block; margin-top: .6rem; font-size: .85rem; color: var(--muted);
 }
@@ -218,8 +322,8 @@ form input, form select,
 .edit-hint { margin: .6rem 0 0; font-size: .85rem; color: var(--muted); }
 /* 改了酒之後金額和已收的錢對不上，要補收或找零時講明白 */
 .edit-hint.edit-money-warn {
-  color: #8a4a00; font-weight: 600;
-  padding: .3rem .55rem; background: #fff1dd;
+  color: var(--note-text); font-weight: 600;
+  padding: .3rem .55rem; background: var(--note-bg);
   border-left: 4px solid var(--warning); border-radius: 4px;
 }
 .edit-actions { display: flex; gap: .5rem; margin-top: .9rem; }
@@ -242,11 +346,11 @@ form input, form select,
   pointer-events: none;           /* 整張不吃點擊，只有 X 例外 */
   position: relative;
   padding: .45rem 1.5rem .45rem .6rem;
-  background: rgba(255, 255, 255, .88);
+  background: var(--toast-bg);
   backdrop-filter: blur(2px);     /* 半透明也看得清字 */
   border-radius: 8px;
   border-left: 4px solid var(--danger);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, .18);
+  box-shadow: 0 4px 14px var(--toast-shadow);
 }
 .toast-title { font-weight: 700; color: var(--danger); font-size: .82rem; }
 .toast-drink { font-size: .78rem; margin-top: .05rem; }
@@ -261,7 +365,7 @@ form input, form select,
 .toast-close:hover { color: var(--text); }
 /* 操作成功的回報：綠色、比警報低調，4 秒就消失 */
 .toast-action {
-  border-left-color: var(--success, #2e7d32);
+  border-left-color: var(--success);
   font-size: .8rem; padding: .45rem .6rem;
 }
 /* 點擊被防誤動擋下來時閃一下，讓人知道「有按到，只是這次不算」 */
@@ -308,7 +412,7 @@ form input, form select,
 .history-table td:nth-child(3), .history-table td:nth-child(4) {
   white-space: normal; min-width: 8rem;
 }
-.history-table tr.row-cancelled td { background: #fafafa; color: var(--muted); }
+.history-table tr.row-cancelled td { background: var(--tint-gray); color: var(--muted); }
 .order-detail { margin-bottom: .75rem; }
 
 /* 吧台第四區塊「已完成／已送達」：預設收合，標題本身就是開關 */
@@ -335,7 +439,7 @@ form input, form select,
 }
 .recipe-card {
   padding: .6rem .75rem; border: 1px solid var(--border);
-  border-radius: 8px; background: #fbfcfe;
+  border-radius: 8px; background: var(--tint-subtle);
 }
 .recipe-name { font-weight: 600; font-size: .92rem; margin-bottom: .35rem; }
 .recipe-line {
@@ -395,7 +499,7 @@ form input, form select,
 .deliver-panel h2 small { color: var(--muted); font-weight: 400; font-size: .75rem; }
 /* 待送達張數徽章；沒有待送達時由 JS 加 hidden 藏起來 */
 .count-badge {
-  background: var(--primary); color: #fff;
+  background: var(--primary-fill); color: var(--on-fill);
   min-width: 1.6rem; padding: .1rem .45rem; border-radius: 999px;
   font-size: .85rem; font-weight: 700; text-align: center;
 }
@@ -415,7 +519,7 @@ form input, form select,
 .pay-count { color: var(--muted); font-weight: 400; font-size: .8rem; }
 .pay-count.pay-count-warn { color: var(--danger); font-weight: 600; }
 /* 前一營業日殘留、還沒結清的單 */
-.badge-stale { background: #fff1dd; color: #8a4a00; }
+.badge-stale { background: var(--note-bg); color: var(--note-text); }
 .order-list.compact li.order-stale { border-left: 4px solid var(--warning); }
 .paylist-more { padding: .6rem 0; text-align: center; }
 .order-list.compact li { padding: .5rem .6rem; margin-bottom: .35rem; }
@@ -424,11 +528,11 @@ form input, form select,
 /* 未付款：新的單建立時就已付款，所以這是舊資料或異常，要醒目到不會被略過 */
 .order-list.compact li.order-unpaid {
   border-left: 4px solid var(--danger);
-  background: #fff6f6;
+  background: var(--tint-red-soft);
 }
 
 /* 已付款又已送達的訂單：預設縮成一行，點整行展開品項 */
-.order-list.compact li.order-settled { padding: 0; background: #fbfcfe; }
+.order-list.compact li.order-settled { padding: 0; background: var(--tint-subtle); }
 .settled-row {
   display: flex; align-items: center; gap: .5rem; flex-wrap: wrap;
   width: 100%; padding: .4rem .6rem;
@@ -451,8 +555,8 @@ form input, form select,
   width: 100%;
   margin-top: .3rem;
   padding: .3rem .55rem;
-  background: #fff1dd;
-  color: #8a4a00;
+  background: var(--note-bg);
+  color: var(--note-text);
   border-left: 4px solid var(--warning);
   border-radius: 4px;
   font-size: .95rem;       /* 原本 .85rem，比品項名稱還大一點 */
@@ -481,14 +585,14 @@ form input, form select,
   padding: .1rem .5rem; border-radius: 999px;
   font-size: .75rem; white-space: nowrap;
 }
-.badge-new       { background: #e7efff; color: var(--primary); }
-.badge-preparing { background: #fdf6ec; color: var(--warning); }
-.badge-completed { background: #e9f6ef; color: var(--ok); }
-.badge-delivered { background: #eef0f3; color: var(--muted); }
-.badge-cancelled { background: #eef0f3; color: var(--muted); text-decoration: line-through; }
-.badge-paid      { background: #e9f6ef; color: var(--ok); }
-.badge-unpaid    { background: #fdecec; color: var(--danger); }
-.badge-edited    { background: #fdf6ec; color: var(--warning); }
+.badge-new       { background: var(--badge-blue); color: var(--primary); }
+.badge-preparing { background: var(--tint-amber); color: var(--warning); }
+.badge-completed { background: var(--badge-green); color: var(--ok); }
+.badge-delivered { background: var(--badge-gray); color: var(--muted); }
+.badge-cancelled { background: var(--badge-gray); color: var(--muted); text-decoration: line-through; }
+.badge-paid      { background: var(--badge-green); color: var(--ok); }
+.badge-unpaid    { background: var(--tint-red); color: var(--danger); }
+.badge-edited    { background: var(--tint-amber); color: var(--warning); }
 
 /* ---------- 經理統計卡 ---------- */
 .stat-card {
@@ -499,16 +603,16 @@ form input, form select,
 .stat-card.stat-warn { border-color: var(--danger); }
 .stat-card.stat-warn strong { color: var(--danger); }
 
-.row-low td { background: #fdf6ec; }
+.row-low td { background: var(--tint-amber); }
 
 /* 無限制供應（當天現買、不扣庫存）：顏色比照「已付款」的中性綠，
    和庫存不足的橘底區隔開，不要看起來像警示 */
-.badge-unlimited { background: #eef1f6; color: var(--muted); }
+.badge-unlimited { background: var(--badge-slate); color: var(--muted); }
 /* 曾經被退回上一步的訂單（外場待送達用，避免服務生以為是新完成的） */
-.badge-reverted { background: #fdeeee; color: var(--danger); }
+.badge-reverted { background: var(--badge-red); color: var(--danger); }
 /* 吧台搆得到的位置：提醒服務生這張單可能吧台已經自己送了 */
-.badge-bar-deliver { background: #eef4ff; color: var(--primary); }
-.row-unlimited td { background: #fbfcfe; color: var(--muted); }
+.badge-bar-deliver { background: var(--badge-sky); color: var(--primary); }
+.row-unlimited td { background: var(--tint-subtle); color: var(--muted); }
 .row-unlimited td:first-child { color: var(--text); }
 .stock-na { color: var(--muted); }
 /* 分組標題列 */
@@ -530,7 +634,7 @@ form input, form select,
   display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;
   padding: .75rem 1rem; cursor: pointer; font-size: .9rem;
 }
-.history-row:hover { background: #f7f9ff; }
+.history-row:hover { background: var(--tint-blue); }
 .history-date { font-variant-numeric: tabular-nums; }
 .history-prep { color: var(--muted); }
 .history-toggle { margin-left: auto; color: var(--primary); font-size: .85rem; }
@@ -548,10 +652,10 @@ form input, form select,
 .history-hint { font-size: .8rem; color: var(--muted); }
 
 /* 超時訂單整列標紅（與吧台 Andon 看板的 .overdue 同一個紅） */
-.row-overdue td { background: #fdecec; }
+.row-overdue td { background: var(--tint-red); }
 
 /* 庫存就地編輯 */
-.row-editing td { background: #f7f9ff; }
+.row-editing td { background: var(--tint-blue); }
 .stock-input {
   width: 100%; max-width: 7rem; padding: .3rem .4rem;
   border: 1px solid var(--border); border-radius: 6px;
@@ -592,7 +696,7 @@ form input, form select,
 /* Andon: 超時訂單 */
 .order-queue li.overdue {
   border-color: var(--danger);
-  background: #fdecec;
+  background: var(--tint-red);
   animation: andon-pulse 1.2s ease-in-out infinite;
 }
 .order-queue li.overdue .elapsed { color: var(--danger); font-weight: 700; }
@@ -611,7 +715,7 @@ form input, form select,
 .alert-list li.low-stock {
   border-left: 4px solid var(--warning);
   padding: .5rem .75rem; margin-bottom: .5rem;
-  background: #fdf6ec; border-radius: 4px;
+  background: var(--tint-amber); border-radius: 4px;
 }
 
 /* ---------- 表格 ---------- */
@@ -658,7 +762,7 @@ th { color: var(--muted); font-weight: 600; }
 .alert-list li.overdue-item {
   border-left: 4px solid var(--danger);
   padding: .5rem .75rem; margin-bottom: .5rem;
-  background: #fdecec; border-radius: 4px;
+  background: var(--tint-red); border-radius: 4px;
 }
 
 .panel h2:not(:first-child) { margin-top: 1.25rem; }

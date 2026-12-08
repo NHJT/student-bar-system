@@ -4,6 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>學生酒吧管理系統</title>
+  <!-- 夜間模式：必須在樣式表之前同步載入，避免先閃白底（見 js/theme.js） -->
+  <script src="/js/theme.js"></script>
   <link rel="stylesheet" href="/css/style.css">
 </head>
 <body>
@@ -16,5 +18,12 @@
       <a class="role-card" href="/manager.html">後台<br><small>訂單總覽・庫存警示</small></a>
     </nav>
   </main>
+
+  <!-- 白底／黑底切換：只放在主選單，整個網站共用這個設定（見 js/theme.js）。
+       兩種文字都寫在這裡，由 CSS 依目前的顏色顯示其中一個 -->
+  <button type="button" id="theme-toggle" class="theme-toggle">
+    <span class="theme-to-dark">🌙 黑色背景</span>
+    <span class="theme-to-light">☀️ 白色背景</span>
+  </button>
 </body>
 </html>
