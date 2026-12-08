@@ -17,7 +17,15 @@ from sqlalchemy import text
 
 from backend import scheduler, summary
 from backend.database import engine, pending_migrations
-from backend.routers import drinks, history, ingredients, orders, recipes, stats
+from backend.routers import (
+    drinks,
+    history,
+    ingredients,
+    orders,
+    recipes,
+    stats,
+    substitutes,
+)
 from backend.ws import manager
 
 logger = logging.getLogger("uvicorn.error")
@@ -78,6 +86,7 @@ app.include_router(ingredients.router)
 app.include_router(orders.router)
 app.include_router(recipes.router)
 app.include_router(stats.router)
+app.include_router(substitutes.router)
 app.include_router(history.router)
 
 

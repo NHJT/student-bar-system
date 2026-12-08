@@ -11,7 +11,7 @@ from datetime import date
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from backend.database import engine, rows_to_dicts
+from backend.database import engine, rows_to_dicts, substitutions_ready
 from backend.routers.stats import ANDON_THRESHOLDS
 
 logger = logging.getLogger("uvicorn.error")
@@ -93,9 +93,8 @@ _UPSERT = text(
 )
 
 
-# 當日訂單原始紀錄，供事後自行計算指標
-_SNAPSHOT_ORDERS = text(
-    """
+# 當日訂單原始紀錄，供事後自行計算指標。{notes} 是備註欄的寫法，見下方兩種
+_SNAPSHOT_ORDERS_SQL = """
     INSERT INTO historical_orders (
         business_date, order_id, table_number, items, notes, item_count, quantity, status,
         placed_at, started_at, completed_at, delivered_at,
@@ -106,12 +105,7 @@ _SNAPSHOT_ORDERS = text(
                                        ORDER BY i.id)
                      FROM order_items i JOIN drinks d ON d.id = i.drink_id
                      WHERE i.group_id = g.id), ''),
-           -- 各品項的備註組成一串，沒寫備註的品項略過；整張都沒有就是 NULL
-           (SELECT string_agg(d.name || ':' || i.special_request, ' | ' ORDER BY i.id)
-            FROM order_items i JOIN drinks d ON d.id = i.drink_id
-            WHERE i.group_id = g.id
-              AND i.special_request IS NOT NULL
-              AND btrim(i.special_request) <> ''),
+           {notes},
            (SELECT COUNT(*) FROM order_items i WHERE i.group_id = g.id),
            (SELECT COALESCE(SUM(i.quantity), 0) FROM order_items i
             WHERE i.group_id = g.id),
@@ -121,8 +115,38 @@ _SNAPSHOT_ORDERS = text(
            g.edit_count > 0, g.edit_count
     FROM order_groups g
     WHERE g.placed_at::date = :business_date
-    """
-)
+"""
+
+# 各品項的備註組成一串，沒寫備註的品項略過；整張都沒有就是 NULL
+_NOTES_PLAIN = """
+           (SELECT string_agg(d.name || ':' || i.special_request, ' | ' ORDER BY i.id)
+            FROM order_items i JOIN drinks d ON d.id = i.drink_id
+            WHERE i.group_id = g.id
+              AND i.special_request IS NOT NULL
+              AND btrim(i.special_request) <> '')"""
+
+# 同上，再把換酒接在備註後面，例如「Gin Fizz:少冰；換 琴酒→Bombay」；
+# 沒寫備註只有換酒的杯子是「Gin Fizz:換 琴酒→Bombay」。
+# 名稱用換酒當下存的快照，之後原料改名或刪掉都不影響
+_NOTES_WITH_SWAPS = """
+           (SELECT string_agg(
+                       d.name || ':' || concat_ws('；',
+                           CASE WHEN btrim(i.special_request) <> ''
+                                THEN i.special_request END,
+                           sw.swaps),
+                       ' | ' ORDER BY i.id)
+            FROM order_items i JOIN drinks d ON d.id = i.drink_id
+            LEFT JOIN LATERAL (
+                SELECT '換 ' || string_agg(x.from_name || '→' || x.to_name, '、'
+                                           ORDER BY x.id) AS swaps
+                FROM order_item_substitutions x WHERE x.order_item_id = i.id
+            ) sw ON TRUE
+            WHERE i.group_id = g.id
+              AND ((i.special_request IS NOT NULL AND btrim(i.special_request) <> '')
+                   OR sw.swaps IS NOT NULL))"""
+
+_SNAPSHOT_ORDERS = text(_SNAPSHOT_ORDERS_SQL.format(notes=_NOTES_PLAIN))
+_SNAPSHOT_ORDERS_WITH_SWAPS = text(_SNAPSHOT_ORDERS_SQL.format(notes=_NOTES_WITH_SWAPS))
 
 
 def _trim_to_limit(conn: Connection) -> int:
@@ -189,7 +213,11 @@ def settle_day(conn: Connection, business_date: date) -> dict | None:
         text("DELETE FROM historical_orders WHERE business_date = :business_date"),
         {"business_date": business_date},
     )
-    snapshot = conn.execute(_SNAPSHOT_ORDERS, {"business_date": business_date}).rowcount
+    # 還沒跑 migration、沒有換酒表的資料庫照舊只寫備註
+    snapshot_sql = (
+        _SNAPSHOT_ORDERS_WITH_SWAPS if substitutions_ready(conn) else _SNAPSHOT_ORDERS
+    )
+    snapshot = conn.execute(snapshot_sql, {"business_date": business_date}).rowcount
 
     # 寫入後再裁切，確保永遠不超過上限
     trimmed = _trim_to_limit(conn)

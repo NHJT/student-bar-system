@@ -31,6 +31,9 @@ document.addEventListener("DOMContentLoaded", () => {
   const drinkSelect = document.getElementById("drink-select");
   const addForm = document.getElementById("add-item-form");
   const specialInput = document.getElementById("special-request");
+  const swapBox = document.getElementById("swap-box");
+  const swapToggle = document.getElementById("swap-toggle");
+  const swapPicker = document.getElementById("swap-picker");
   const cartList = document.getElementById("cart-list");
   const cartCount = document.getElementById("cart-count");
   const submitBtn = document.getElementById("cart-submit");
@@ -45,7 +48,10 @@ document.addEventListener("DOMContentLoaded", () => {
   const doneCount = document.getElementById("done-count");
 
   let availableDrinks = []; // 供修改表單重建下拉選單
-  let cart = []; // 待送出的杯：{drink_id, drink_name, quantity, special_request}，一列一張單
+  let cart = []; // 待送出的杯：{drink_id, drink_name, quantity, special_request, substitutions}，一列一張單
+  // 各飲品可以換的原料：{drink_id: [{from_ingredient_id, name, unit, quantity,
+  //                                 options: [{id, name, in_stock}]}]}
+  let swapOptions = {};
   let editingId = null; // 正在編輯中的訂單 id
   let payListExpanded = false; // 付款清單是否已展開全部
   let pendingRefresh = false; // 編輯期間收到的更新，等編輯結束再套用
@@ -115,9 +121,112 @@ document.addEventListener("DOMContentLoaded", () => {
     availableDrinks = drinks.filter((d) => d.is_available);
     renderCategories();
     renderDrinks();
+    await loadSwapOptions();
   }
 
-  categorySelect.addEventListener("change", renderDrinks);
+  categorySelect.addEventListener("change", () => {
+    renderDrinks();
+    renderSwapPicker();
+  });
+  drinkSelect.addEventListener("change", () => renderSwapPicker());
+
+  // ---------------- 換酒 ----------------
+  // 規則全在後端（同群組、同單位、不在這杯配方裡）；這裡只負責畫出選單。
+  // 缺貨的牌子照樣列出但不能選，讓服務生知道「有這支，只是現在沒了」。
+  async function loadSwapOptions() {
+    swapOptions = (await apiGet("/substitutes/options")).drinks ?? {};
+    renderSwapPicker(true);
+  }
+
+  function swapSlots(drinkId) {
+    return swapOptions[drinkId] ?? [];
+  }
+
+  // 一個可換的原料一個下拉；value 是換上的原料 id，空字串就是照原酒譜
+  function swapSelectsHtml(drinkId, chosen = []) {
+    return swapSlots(drinkId)
+      .map((slot) => {
+        const cur = chosen.find((s) => s.from_ingredient_id === slot.from_ingredient_id);
+        const curId = cur?.to_ingredient_id;
+        let options = slot.options
+          .map(
+            (o) => `<option value="${o.id}" data-name="${escapeHtml(o.name)}"
+                      ${o.id === curId ? "selected" : ""} ${o.in_stock ? "" : "disabled"}>
+                      ${escapeHtml(o.name)}${o.in_stock ? "" : "（缺貨）"}</option>`
+          )
+          .join("");
+        // 已經選的牌子不在選項裡了（被移出群組）：照樣列出來，
+        // 不要默默變回原酒譜；送出時後端會擋下並說明，再請服務生改選
+        if (curId != null && !slot.options.some((o) => o.id === curId)) {
+          options += `<option value="${curId}" data-name="${escapeHtml(cur.to_name)}"
+                        selected disabled>${escapeHtml(cur.to_name)}（已不能換）</option>`;
+        }
+        return `
+          <label class="swap-slot">${escapeHtml(slot.name)}
+            <select class="swap-select ${curId != null ? "swapped" : ""}"
+                    data-swap-from="${slot.from_ingredient_id}"
+                    data-swap-name="${escapeHtml(slot.name)}">
+              <option value="">原酒譜：${escapeHtml(slot.name)} ${fmtQty(slot.quantity)} ${
+                escapeHtml(slot.unit)}</option>
+              ${options}
+            </select>
+          </label>`;
+      })
+      .join("");
+  }
+
+  // 讀回某個容器裡選好的換酒（沒換的原料不列）
+  function readSwaps(container) {
+    if (!container) return [];
+    return [...container.querySelectorAll("select[data-swap-from]")]
+      .filter((sel) => sel.value !== "")
+      .map((sel) => ({
+        from_ingredient_id: Number(sel.dataset.swapFrom),
+        to_ingredient_id: Number(sel.value),
+        from_name: sel.dataset.swapName,
+        to_name: sel.selectedOptions[0]?.dataset.name ?? "",
+      }));
+  }
+
+  // 送給後端的只要兩個 id，名稱以後端存的快照為準
+  function swapPayload(swaps) {
+    return (swaps ?? []).map(({ from_ingredient_id, to_ingredient_id }) => ({
+      from_ingredient_id,
+      to_ingredient_id,
+    }));
+  }
+
+  // 點餐表單的換酒區。keep=true 是資料重抓（庫存、群組變了）時重畫，
+  // 同一杯飲料已經選好的不能被洗掉；換了飲料就從原酒譜重新開始
+  function renderSwapPicker(keep = false) {
+    const drinkId = Number(drinkSelect.value);
+    const sameDrink = swapPicker.dataset.drink === String(drinkId);
+    const chosen = keep && sameDrink ? readSwaps(swapPicker) : [];
+    const hasSlots = swapSlots(drinkId).length > 0;
+    swapBox.hidden = !hasSlots;
+    swapPicker.dataset.drink = String(drinkId);
+    swapPicker.innerHTML = hasSlots ? swapSelectsHtml(drinkId, chosen) : "";
+    if (!(keep && sameDrink)) swapPicker.hidden = true;
+    updateSwapToggle();
+  }
+
+  function updateSwapToggle() {
+    const n = swapPicker.querySelectorAll("select.swapped").length;
+    swapToggle.textContent = n ? `🔁 換酒（已換 ${n} 項）` : "🔁 換酒";
+    swapToggle.classList.toggle("swap-toggle-on", n > 0);
+    swapToggle.setAttribute("aria-expanded", String(!swapPicker.hidden));
+  }
+
+  swapToggle.addEventListener("click", () => {
+    swapPicker.hidden = !swapPicker.hidden;
+    updateSwapToggle();
+  });
+  // 有換的下拉框標成藍色，一眼看得出哪一項不是原酒譜
+  document.addEventListener("change", (e) => {
+    if (!e.target.matches("select[data-swap-from]")) return;
+    e.target.classList.toggle("swapped", e.target.value !== "");
+    if (swapPicker.contains(e.target)) updateSwapToggle();
+  });
 
   // 修改訂單的那一列空間有限，不拆成兩個選單，改用 optgroup 分組
   function drinkOptions(selectedId) {
@@ -171,6 +280,11 @@ document.addEventListener("DOMContentLoaded", () => {
                 <span class="cart-price">${it.price == null ? "—" : `$${it.price}`}</span>
                 <button class="btn btn-small btn-ghost" data-remove="${idx}">移除</button>
               </div>
+              ${it.substitutions?.length
+                ? `<div class="swap-picker cart-swaps" data-cart-swaps="${idx}">
+                     ${swapSelectsHtml(it.drink_id, it.substitutions)}
+                   </div>`
+                : ""}
               <input type="text" class="cart-note" placeholder="特殊需求"
                      value="${escapeHtml(it.special_request ?? "")}" data-note="${idx}">
             </li>`
@@ -191,9 +305,11 @@ document.addEventListener("DOMContentLoaded", () => {
       quantity: 1,
       price: drink.price ?? null, // 只給畫面核對用，實際金額以後端的快照為準
       special_request: specialInput.value.trim() || null,
+      substitutions: readSwaps(swapPicker),
     });
 
     specialInput.value = "";
+    renderSwapPicker(); // 下一杯從原酒譜開始
     renderCart();
   });
 
@@ -210,6 +326,12 @@ document.addEventListener("DOMContentLoaded", () => {
     const { note } = e.target.dataset;
     if (note !== undefined) {
       cart[Number(note)].special_request = e.target.value.trim() || null;
+    }
+    // 購物車裡改換酒（含改回原酒譜）
+    const box = e.target.closest("[data-cart-swaps]");
+    if (box && e.target.matches("select[data-swap-from]")) {
+      cart[Number(box.dataset.cartSwaps)].substitutions = readSwaps(box);
+      renderCart();
     }
   });
 
@@ -231,11 +353,14 @@ document.addEventListener("DOMContentLoaded", () => {
     const table = tableSelect.value;
     let done = 0;
     let failure = null;
-    for (const { drink_id, quantity, special_request } of cart) {
+    for (const { drink_id, quantity, special_request, substitutions } of cart) {
       try {
         await apiSend("POST", "/orders", {
           table_number: table,
-          items: [{ drink_id, quantity, special_request }],
+          items: [{
+            drink_id, quantity, special_request,
+            substitutions: swapPayload(substitutions),
+          }],
         });
         done += 1;
       } catch (err) {
@@ -291,6 +416,8 @@ document.addEventListener("DOMContentLoaded", () => {
           ${order.items
             .map(
               (i) => `<div class="card-item-brief">${escapeHtml(i.drink_name)} × ${i.quantity}${
+                swapLine(i)
+              }${
                 i.special_request ? `<span class="order-note">備註：${escapeHtml(i.special_request)}</span>` : ""
               }</div>`
             )
@@ -359,6 +486,8 @@ document.addEventListener("DOMContentLoaded", () => {
           ${order.items
             .map(
               (i) => `<div class="card-item-brief">${escapeHtml(i.drink_name)} × ${i.quantity}${
+                swapLine(i)
+              }${
                 i.special_request ? `<span class="order-note">備註：${escapeHtml(i.special_request)}</span>` : ""
               }</div>`
             )
@@ -486,6 +615,7 @@ document.addEventListener("DOMContentLoaded", () => {
         <div class="order-item-line">
           <span>${escapeHtml(i.drink_name)} × ${i.quantity}</span>
           ${statusBadge(i.status)}
+          ${swapLine(i)}
           ${i.special_request
             ? `<span class="order-note">備註：${escapeHtml(i.special_request)}</span>`
             : ""}
@@ -650,14 +780,18 @@ document.addEventListener("DOMContentLoaded", () => {
     // 新的單一律一杯，數量不給改；但 10/16 之前的舊單可能是多杯，
     // 那就把數字原樣帶回去送出，不要被壓成 1 讓杯數憑空消失。
     const quantity = item?.quantity ?? 1;
+    const drinkId = item?.drink_id ?? availableDrinks[0]?.id;
     return `
       <div class="edit-item" data-edit-item>
-        <select data-field="drink">${drinkOptions(item?.drink_id ?? availableDrinks[0]?.id)}</select>
+        <select data-field="drink">${drinkOptions(drinkId)}</select>
         <input type="hidden" value="${quantity}" data-field="quantity">
         ${quantity > 1 ? `<span class="edit-qty" title="舊格式的多杯訂單">× ${quantity}</span>` : ""}
         <input type="text" value="${escapeHtml(item?.special_request ?? "")}"
                data-field="special" placeholder="特殊需求">
         <button class="btn btn-small btn-ghost" data-remove-item>移除</button>
+        <div class="swap-picker edit-swaps" data-field="swaps">${
+          swapSelectsHtml(drinkId, item?.substitutions ?? [])
+        }</div>
       </div>`;
   }
 
@@ -740,7 +874,13 @@ document.addEventListener("DOMContentLoaded", () => {
   // 訂單列上的所有動作（事件委派，清單重繪也不會掉監聽）
   // 編輯表單換飲品時即時重算金額差額
   orderList.addEventListener("change", (e) => {
-    if (e.target.matches('[data-field="drink"]')) updateEditMoney();
+    if (e.target.matches('[data-field="drink"]')) {
+      updateEditMoney();
+      // 換了飲料，換酒選單跟著換成新飲料的，從原酒譜開始
+      const row = e.target.closest("[data-edit-item]");
+      row.querySelector('[data-field="swaps"]').innerHTML =
+        swapSelectsHtml(Number(e.target.value), []);
+    }
   });
 
   orderList.addEventListener("click", async (e) => {
@@ -828,6 +968,7 @@ document.addEventListener("DOMContentLoaded", () => {
             drink_id: Number(row.querySelector('[data-field="drink"]').value),
             quantity: Number(row.querySelector('[data-field="quantity"]').value),
             special_request: row.querySelector('[data-field="special"]').value.trim() || null,
+            substitutions: swapPayload(readSwaps(row.querySelector('[data-field="swaps"]'))),
           }));
           if (items.some((i) => !(i.quantity >= 1))) {
             alert("每個品項的數量至少為 1");
@@ -860,6 +1001,9 @@ document.addEventListener("DOMContentLoaded", () => {
     async (msg) => {
       if (msg.event?.startsWith("order_")) await guardedRefresh(refreshOrders);
       if (msg.event?.startsWith("drink_")) await guardedRefresh(loadDrinks);
+      if (["ingredient_", "recipe_", "substitute_"].some((p) => msg.event?.startsWith(p))) {
+        await guardedRefresh(loadSwapOptions);
+      }
     },
     async () => {
       await guardedRefresh(async () => {

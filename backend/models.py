@@ -50,7 +50,8 @@ class IngredientBase(BaseModel):
 
 
 class IngredientCreate(IngredientBase):
-    pass
+    # 換酒用的可替換群組；不屬於任何群組就是 None
+    substitute_group_id: Optional[int] = None
 
 
 class Ingredient(IngredientBase):
@@ -65,6 +66,12 @@ class IngredientUpdate(BaseModel):
     current_stock: Optional[float] = None
     reorder_point: Optional[float] = None
     is_unlimited: Optional[bool] = None
+    # 明確送 null 代表「移出群組」；沒送這個欄位就不動
+    substitute_group_id: Optional[int] = None
+
+
+class SubstituteGroupCreate(BaseModel):
+    name: str
 
 
 class StockAdjust(BaseModel):
@@ -88,12 +95,20 @@ class RecipeItemIn(BaseModel):
 
 
 # ---------- orders ----------
+class SubstitutionIn(BaseModel):
+    """換酒：把這杯配方裡的 from 原料換成同群組的 to 原料，用量照原酒譜。"""
+
+    from_ingredient_id: int
+    to_ingredient_id: int
+
+
 class OrderItemIn(BaseModel):
     """訂單裡的一個品項。"""
 
     drink_id: int
     quantity: int = 1
     special_request: Optional[str] = None
+    substitutions: list[SubstitutionIn] = []
 
 
 class OrderCreate(BaseModel):

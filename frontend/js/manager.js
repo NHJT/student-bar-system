@@ -18,6 +18,82 @@ document.addEventListener("DOMContentLoaded", () => {
   let editingDrink = null; // 正在編輯的飲品 id
   let drinks = [];
   let allIngredients = [];
+  // 換酒的可替換群組。subReady=false 代表資料庫還沒跑 init_db.py，相關欄位全部藏起來
+  let subGroups = [];
+  let subReady = false;
+  const groupList = document.getElementById("group-list");
+  const groupHint = document.getElementById("group-hint");
+  const groupAddForm = document.getElementById("group-add-form");
+  const newIngredientGroup = document.getElementById("new-ingredient-group");
+
+  function groupName(id) {
+    return subGroups.find((g) => g.id === id)?.name ?? "";
+  }
+
+  function groupOptions(selectedId) {
+    return `<option value="">不屬於換酒群組</option>` + subGroups
+      .map((g) => `<option value="${g.id}" ${g.id === selectedId ? "selected" : ""}>${
+        escapeHtml(g.name)}</option>`)
+      .join("");
+  }
+
+  // 群組清單：每個群組列出成員，刪除群組不會刪掉原料
+  function renderGroups() {
+    groupAddForm.hidden = !subReady;
+    newIngredientGroup.hidden = !subReady;
+    if (!subReady) {
+      groupHint.textContent = "資料庫還沒升級，換酒功能尚未啟用（請執行 python init_db.py）。";
+      groupList.innerHTML = "";
+      return;
+    }
+    const keep = newIngredientGroup.value;
+    newIngredientGroup.innerHTML = groupOptions(null);
+    newIngredientGroup.value = subGroups.some((g) => String(g.id) === keep) ? keep : "";
+    groupList.innerHTML = subGroups.length
+      ? subGroups
+          .map(
+            (g) => `
+            <li class="group-item">
+              <strong>${escapeHtml(g.name)}</strong>
+              <span class="group-members">${
+                g.members.length
+                  ? g.members.map((m) => `${escapeHtml(m.name)}（${escapeHtml(m.unit)}）`).join("、")
+                  : "還沒有原料"
+              }</span>
+              <button class="btn btn-small btn-danger" data-delete-group="${g.id}"
+                      data-name="${escapeHtml(g.name)}">刪除</button>
+            </li>`
+          )
+          .join("")
+      : '<li class="placeholder">尚無群組</li>';
+  }
+
+  groupAddForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await apiSend("POST", "/substitutes/groups", {
+        name: document.getElementById("new-group-name").value.trim(),
+      });
+      e.target.reset();
+      await refreshStock();
+    } catch (err) {
+      alert(`新增群組失敗：${err.message}`);
+    }
+  });
+
+  groupList.addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-delete-group]");
+    if (!btn) return;
+    if (!confirm(`確定刪除群組「${btn.dataset.name}」？裡面的原料會保留，只是不能再互相替換。`)) {
+      return;
+    }
+    try {
+      await apiSend("DELETE", `/substitutes/groups/${btn.dataset.deleteGroup}`);
+      await refreshStock();
+    } catch (err) {
+      alert(`刪除群組失敗：${err.message}`);
+    }
+  });
 
   function kpiTile(label, value, warn = false) {
     return `
@@ -105,6 +181,8 @@ document.addEventListener("DOMContentLoaded", () => {
           <td>${escapeHtml(tableLabel(o.table_number))}</td>
           <td>${o.items
             .map((i) => `${escapeHtml(i.drink_name)} × ${i.quantity}${
+              swapText(i) ? `<br><small>🔁 換酒：${escapeHtml(swapText(i))}</small>` : ""
+            }${
               i.special_request ? `<br><small>📝 ${escapeHtml(i.special_request)}</small>` : ""
             }`)
             .join("<br>")}</td>
@@ -128,6 +206,13 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  function groupBadge(i) {
+    const name = i.substitute_group_id ? groupName(i.substitute_group_id) : "";
+    return name
+      ? ` <span class="badge badge-group" title="可替換群組（換酒）">🔁 ${escapeHtml(name)}</span>`
+      : "";
+  }
+
   // 一般顯示模式的原料列。
   // 無限制供應的原料不扣庫存，庫存與補貨點的數字就沒有意義，顯示「—」
   // （資料庫裡的數字還在，取消勾選後會回來）
@@ -135,7 +220,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (i.is_unlimited) {
       return `
       <tr class="row-unlimited">
-        <td>${escapeHtml(i.name)} <span class="badge badge-unlimited">無限制</span></td>
+        <td>${escapeHtml(i.name)} <span class="badge badge-unlimited">無限制</span>${groupBadge(i)}</td>
         <td class="stock-na">—</td>
         <td>${escapeHtml(i.unit)}</td>
         <td class="stock-na">—</td>
@@ -148,7 +233,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     return `
       <tr class="${i.current_stock < i.reorder_point ? "row-low" : ""}">
-        <td>${escapeHtml(i.name)}</td>
+        <td>${escapeHtml(i.name)}${groupBadge(i)}</td>
         <td>${fmtQty(i.current_stock)}</td>
         <td>${escapeHtml(i.unit)}</td>
         <td>${fmtQty(i.reorder_point)}</td>
@@ -172,6 +257,11 @@ document.addEventListener("DOMContentLoaded", () => {
             <input type="checkbox" data-field="unlimited" ${i.is_unlimited ? "checked" : ""}>
             無限制供應
           </label>
+          ${subReady
+            ? `<select data-field="group" class="stock-input group-select" title="可替換群組">
+                 ${groupOptions(i.substitute_group_id ?? null)}
+               </select>`
+            : ""}
         </td>
         <td><input type="number" step="0.01" min="0" value="${i.current_stock}"
                    data-field="stock" class="stock-input" ${off}></td>
@@ -205,7 +295,13 @@ document.addEventListener("DOMContentLoaded", () => {
       pendingStockRefresh = true;
       return;
     }
-    const ingredients = await apiGet("/ingredients");
+    const [ingredients, groups] = await Promise.all([
+      apiGet("/ingredients"),
+      apiGet("/substitutes/groups"),
+    ]);
+    subReady = groups.ready;
+    subGroups = groups.groups;
+    renderGroups();
 
     const low = ingredients.filter((i) => i.current_stock < i.reorder_point);
     alertList.innerHTML = low.length
@@ -266,13 +362,17 @@ document.addEventListener("DOMContentLoaded", () => {
           alert("庫存與補貨點必須是 0 或正數");
           return;
         }
-        await apiSend("PATCH", `/ingredients/${saveStock}`, {
+        const payload = {
           name: value("name").trim(),
           unit: value("unit").trim(),
           current_stock: stock,
           reorder_point: reorder,
           is_unlimited: unlimited,
-        });
+        };
+        // 資料庫還沒升級時沒有群組欄位，不送，免得整筆存不進去
+        const groupSel = tr.querySelector('[data-field="group"]');
+        if (groupSel) payload.substitute_group_id = groupSel.value ? Number(groupSel.value) : null;
+        await apiSend("PATCH", `/ingredients/${saveStock}`, payload);
         await closeStockEditor();
       }
     } catch (err) {
@@ -292,6 +392,10 @@ document.addEventListener("DOMContentLoaded", () => {
         current_stock: Number(document.getElementById("new-ingredient-stock").value),
         reorder_point: Number(document.getElementById("new-ingredient-reorder").value),
         is_unlimited: document.getElementById("new-ingredient-unlimited").checked,
+        // 沒選群組就不帶這個欄位（還沒升級的資料庫也能照常新增原料）
+        ...(subReady && newIngredientGroup.value
+          ? { substitute_group_id: Number(newIngredientGroup.value) }
+          : {}),
       });
       // 兩格沒有預設值，reset() 之後就是空白，灰字提示會重新出現
       e.target.reset();
@@ -549,7 +653,8 @@ document.addEventListener("DOMContentLoaded", () => {
       refreshStats();
       refreshOrders();
     }
-    if (msg.event === "stock_alert" || msg.event?.startsWith("ingredient_")) refreshStock();
+    if (msg.event === "stock_alert" || msg.event?.startsWith("ingredient_") ||
+        msg.event === "substitute_updated") refreshStock();
     if (msg.event?.startsWith("drink_")) refreshDrinks();
     if (msg.event === "recipe_updated" && Number(msg.drink_id) === Number(recipeSelect.value)) {
       loadRecipe();

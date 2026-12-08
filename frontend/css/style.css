@@ -31,6 +31,8 @@
   --tint-amber: #fdf6ec;  /* 庫存不足、製作中／已改徽章 */
   --note-bg: #fff1dd;     /* 備註、前一營業日、金額差額 */
   --note-text: #8a4a00;
+  --swap-bg: #e8f0ff;     /* 換酒：卡片上的換酒列、換過的下拉框 */
+  --swap-text: #1d3f8f;
 
   /* 徽章底色 */
   --badge-blue: #e7efff;
@@ -75,6 +77,8 @@
   --tint-amber: #352a17;
   --note-bg: #3a2b12;
   --note-text: #ffd79e;
+  --swap-bg: #1d2a48;
+  --swap-text: #cfe0ff;
 
   --badge-blue: #1d2a48;
   --badge-green: #163325;
@@ -564,6 +568,56 @@ form input, form select,
   line-height: 1.45;
   word-break: break-word;  /* 長備註在手機上要能折行，不能撐破卡片 */
 }
+/* 換酒：和備註同樣做大、獨佔一行，用藍色和橘色的備註分開。
+   換了牌子卻做成原酒譜，客人拿到的就不是他付錢點的那杯 */
+.order-swap {
+  display: block;
+  flex: 0 0 100%;
+  width: 100%;
+  margin-top: .3rem;
+  padding: .3rem .55rem;
+  background: var(--swap-bg);
+  color: var(--swap-text);
+  border-left: 4px solid var(--primary);
+  border-radius: 4px;
+  font-size: .95rem;
+  font-weight: 600;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+/* 這幾個元素自己設了 display，瀏覽器預設的 [hidden] 會被蓋掉，要明講 */
+.swap-box[hidden], .swap-picker[hidden], .add-form[hidden],
+.add-form select.group-select[hidden] {
+  display: none;
+}
+
+/* 換酒選單：點餐表單、購物車、修改訂單共用 */
+.swap-box { margin: -.25rem 0 .9rem; }
+.swap-picker { display: flex; flex-direction: column; gap: .4rem; margin-top: .4rem; }
+.swap-picker:empty { display: none; }
+.swap-slot {
+  display: flex; align-items: center; gap: .5rem; flex-wrap: wrap;
+  font-size: .85rem; color: var(--muted);
+}
+.swap-slot select {
+  flex: 1 1 10rem; min-width: 8rem; margin: 0; padding: .35rem .45rem;
+  border: 1px solid var(--border); border-radius: 6px; font-size: .9rem;
+  color: var(--text); background: var(--panel);
+}
+/* 有換的那一項：藍框藍底，一眼看得出哪裡不是原酒譜 */
+.swap-slot select.swapped {
+  border-color: var(--primary); background: var(--swap-bg); color: var(--swap-text);
+  font-weight: 600;
+}
+/* 黑底的通用輸入框規則權重比較高，這裡要再寫一次，換過的藍底才不會被蓋掉 */
+:root[data-theme="dark"] .swap-slot select.swapped {
+  border-color: var(--primary); background-color: var(--swap-bg); color: var(--swap-text);
+}
+.btn.swap-toggle-on { border-color: var(--primary); color: var(--swap-text); background: var(--swap-bg); }
+.edit-item .swap-picker { flex: 0 0 100%; margin-top: 0; }
+.cart-swaps { margin-top: .4rem; }
+
 /* 訂單總額：和時間並排，數字要比周邊明顯一點（這一欄的重點是收錢） */
 .order-total { font-size: .85rem; font-weight: 700; color: var(--text); }
 
@@ -621,6 +675,20 @@ form input, form select,
   font-size: .78rem; padding: .35rem .5rem; border-top: 1px solid var(--border);
 }
 .unlimited-check { margin-top: .3rem; font-size: .78rem; }
+/* 換酒：原料所屬的可替換群組 */
+.badge-group { background: var(--swap-bg); color: var(--swap-text); }
+td .group-select { display: block; width: 100%; margin-top: .3rem; font-size: .8rem; }
+.add-form select.group-select {
+  flex: 1 1 9rem; min-width: 7rem; width: auto; margin: 0; height: 2.1rem;
+  border: 1px solid var(--border); border-radius: 8px; font-size: .9rem;
+}
+.group-hint { font-size: .82rem; color: var(--muted); line-height: 1.5; margin-bottom: .5rem; }
+.group-list { list-style: none; }
+.group-item {
+  display: flex; align-items: center; gap: .5rem; flex-wrap: wrap;
+  padding: .45rem .1rem; border-bottom: 1px solid var(--border); font-size: .9rem;
+}
+.group-members { flex: 1 1 12rem; color: var(--muted); font-size: .85rem; }
 
 /* ---------- 歷史數據 ---------- */
 .history-count { color: var(--muted); font-weight: 400; font-size: .8rem; }
@@ -774,9 +842,10 @@ th { color: var(--muted); font-weight: 600; }
    修法是把上下 padding 歸零、改用 height 撐出一樣的外框，左右 padding 保留。
    仍然是原生 <select>，沒有自製任何選單元件。 */
 form select, .field select, .edit-item select, .edit-form select,
-.recipe-picker select, select.stock-input {
+.recipe-picker select, select.stock-input, .swap-slot select {
   padding-block: 0;
 }
+.swap-slot select { height: 2.25rem; }
 /* padding 歸零後，原本靠 padding 撐高的要用 height 補回原本的外框高度 */
 .recipe-picker select, .edit-form select { height: 2.25rem; }
 /* 修改訂單那一列的欄位高度一起對齊（原本 select 比 input 高 2px） */

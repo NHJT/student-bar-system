@@ -9,6 +9,14 @@ CREATE TABLE IF NOT EXISTS drinks (
     price        INTEGER          -- 售價（NT$，整數）。未定價為 NULL
 );
 
+-- 可替換群組（換酒用）：同一群組裡的原料可以互相替換，例如「琴酒」群組裡
+-- 有好幾個牌子。配方用到群組裡的任何一支，點單時就能換成同群組、同單位的
+-- 其他支，用量照原酒譜。必須排在 ingredients 前面（ingredients 會參照它）。
+CREATE TABLE IF NOT EXISTS substitute_groups (
+    id   SERIAL PRIMARY KEY,
+    name TEXT   NOT NULL UNIQUE
+);
+
 -- 原料
 CREATE TABLE IF NOT EXISTS ingredients (
     id            SERIAL           PRIMARY KEY,
@@ -19,7 +27,9 @@ CREATE TABLE IF NOT EXISTS ingredients (
     -- 當天現買、不會缺貨的原料（柳橙汁、檸檬、薄荷、蛋白…）：
     -- 不扣庫存、不擋下單、不進補貨警示。庫存與補貨點的數字仍然保留著，
     -- 取消勾選後可以接回原本的值（但那段期間沒有記錄，需要重新盤點）
-    is_unlimited  BOOLEAN          NOT NULL DEFAULT FALSE
+    is_unlimited  BOOLEAN          NOT NULL DEFAULT FALSE,
+    -- 屬於哪個可替換群組；不屬於任何群組就是 NULL。群組被刪掉時自動變回 NULL
+    substitute_group_id INTEGER REFERENCES substitute_groups (id) ON DELETE SET NULL
 );
 
 -- 配方：一杯飲料需要哪些原料、各多少量
@@ -65,8 +75,53 @@ CREATE TABLE IF NOT EXISTS order_items (
     -- 這個欄位加進來之前的舊訂單一律是 NULL
     unit_price      INTEGER,
     status          TEXT    NOT NULL DEFAULT 'new'
-                    CHECK (status IN ('new', 'preparing', 'completed', 'delivered', 'cancelled'))
+                    CHECK (status IN ('new', 'preparing', 'completed', 'delivered', 'cancelled')),
+    -- 這一杯扣的料有沒有記進 stock_movements。TRUE：取消／修改時照紀錄加回；
+    -- NULL：庫存異動紀錄上線之前的舊訂單，沒有紀錄可查，只能依配方加回
+    stock_logged    BOOLEAN
 );
+
+-- 換酒紀錄：這一杯把配方裡的哪個原料換成了哪個（用量照原酒譜）。
+-- 名稱與用量都存快照：之後原料改名或被刪掉，舊訂單仍看得出當時換了什麼。
+CREATE TABLE IF NOT EXISTS order_item_substitutions (
+    id                 SERIAL           PRIMARY KEY,
+    order_item_id      INTEGER          NOT NULL REFERENCES order_items (id) ON DELETE CASCADE,
+    from_ingredient_id INTEGER          REFERENCES ingredients (id) ON DELETE SET NULL,
+    to_ingredient_id   INTEGER          REFERENCES ingredients (id) ON DELETE SET NULL,
+    from_name          TEXT             NOT NULL,
+    to_name            TEXT             NOT NULL,
+    quantity           DOUBLE PRECISION NOT NULL,  -- 每杯用量
+    unit               TEXT             NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_substitutions_item ON order_item_substitutions (order_item_id);
+
+-- 庫存異動紀錄：每一次庫存數字的增減都記一筆，數量正數是增加、負數是減少。
+-- 取消與修改訂單時，依這裡記下的實際扣除量加回，不用目前的配方重算——
+-- 中間改過配方或換過酒，加回的量也不會錯。
+--   sale_deduct    營業扣除（下單）
+--   cancel_return  取消加回（取消訂單、單杯取消、修改訂單時退回舊品項）
+--   non_sale_use   非營業使用   ┐
+--   purchase       進貨         ├ 先保留，之後做非營業用量登錄與進貨登錄時用
+--   stock_adjust   盤點調整     ┘
+-- 和 order_events 一樣不設外鍵：訂單或原料刪掉了，紀錄仍然留著，名稱存快照。
+CREATE TABLE IF NOT EXISTS stock_movements (
+    id              SERIAL           PRIMARY KEY,
+    ingredient_id   INTEGER,                   -- ingredients.id
+    ingredient_name TEXT             NOT NULL,
+    unit            TEXT             NOT NULL,
+    quantity        DOUBLE PRECISION NOT NULL, -- 正數＝庫存增加，負數＝庫存減少
+    kind            TEXT             NOT NULL
+                    CHECK (kind IN ('sale_deduct', 'cancel_return', 'non_sale_use',
+                                    'purchase', 'stock_adjust')),
+    group_id        INTEGER,                   -- order_groups.id，與訂單無關時為 NULL
+    order_item_id   INTEGER,                   -- order_items.id，與某一杯無關時為 NULL
+    note            TEXT,
+    created_at      TIMESTAMPTZ      NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_movements_item ON stock_movements (order_item_id);
+CREATE INDEX IF NOT EXISTS idx_movements_created ON stock_movements (created_at);
 
 CREATE INDEX IF NOT EXISTS idx_groups_status ON order_groups (status);
 CREATE INDEX IF NOT EXISTS idx_groups_placed_at ON order_groups (placed_at);

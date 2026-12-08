@@ -66,6 +66,8 @@ document.addEventListener("DOMContentLoaded", () => {
           ${order.items
             .map(
               (i) => `<div class="card-item-brief">${escapeHtml(i.drink_name)} × ${i.quantity}${
+                swapLine(i)
+              }${
                 i.special_request ? `<span class="order-note">備註：${escapeHtml(i.special_request)}</span>` : ""
               }</div>`
             )

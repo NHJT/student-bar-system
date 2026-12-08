@@ -6,7 +6,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 
 from backend import inventory
-from backend.database import get_db, row_to_dict, rows_to_dicts
+from backend.database import get_db, row_to_dict, rows_to_dicts, substitutions_ready
 from backend.models import IngredientCreate, IngredientUpdate, StockAdjust
 from backend.ws import manager
 
@@ -20,6 +20,21 @@ def _get_or_404(db: Connection, ingredient_id: int) -> dict:
     if row is None:
         raise HTTPException(status_code=404, detail="找不到這項原料")
     return row_to_dict(row)
+
+
+def _check_group(db: Connection, group_id: int | None) -> None:
+    """要放進可替換群組前先確認：資料庫有換酒的表（否則 503）、群組存在（否則 400）。"""
+    if not substitutions_ready(db):
+        raise HTTPException(
+            status_code=503, detail="資料庫還沒有換酒的資料表，請先執行 init_db.py"
+        )
+    if group_id is None:
+        return
+    found = db.execute(
+        text("SELECT 1 FROM substitute_groups WHERE id = :id"), {"id": group_id}
+    ).scalar()
+    if not found:
+        raise HTTPException(status_code=400, detail="找不到這個可替換群組")
 
 
 @router.get("")
@@ -46,21 +61,26 @@ async def create_ingredient(
         raise HTTPException(status_code=400, detail="名稱與單位不可空白")
     if payload.current_stock < 0 or payload.reorder_point < 0:
         raise HTTPException(status_code=400, detail="庫存與補貨點不可為負數")
+    values = {
+        "name": payload.name.strip(),
+        "unit": payload.unit.strip(),
+        "current_stock": payload.current_stock,
+        "reorder_point": payload.reorder_point,
+        "is_unlimited": payload.is_unlimited,
+    }
+    # 有選群組才寫這個欄位，還沒跑 migration 的資料庫照常可以新增原料
+    if payload.substitute_group_id is not None:
+        _check_group(db, payload.substitute_group_id)
+        values["substitute_group_id"] = payload.substitute_group_id
+    columns = ", ".join(values)
+    placeholders = ", ".join(f":{name}" for name in values)
     try:
         new_id = db.execute(
             text(
-                "INSERT INTO ingredients "
-                "(name, unit, current_stock, reorder_point, is_unlimited) "
-                "VALUES (:name, :unit, :current_stock, :reorder_point, :is_unlimited) "
-                "RETURNING id"
+                f"INSERT INTO ingredients ({columns}) "
+                f"VALUES ({placeholders}) RETURNING id"
             ),
-            {
-                "name": payload.name.strip(),
-                "unit": payload.unit.strip(),
-                "current_stock": payload.current_stock,
-                "reorder_point": payload.reorder_point,
-                "is_unlimited": payload.is_unlimited,
-            },
+            values,
         ).scalar_one()
         db.commit()
     except IntegrityError:
@@ -89,6 +109,8 @@ async def update_ingredient(
             if not fields[name].strip():
                 raise HTTPException(status_code=400, detail="名稱與單位不可空白")
             fields[name] = fields[name].strip()
+    if "substitute_group_id" in fields:
+        _check_group(db, fields["substitute_group_id"])
 
     sets = ", ".join(f"{name} = :{name}" for name in fields)
     try:

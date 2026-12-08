@@ -76,7 +76,25 @@
         <label class="inline-check" title="當天現買、不會缺貨的原料：不扣庫存、不進補貨警示">
           <input type="checkbox" id="new-ingredient-unlimited"> 無限制供應
         </label>
+        <!-- 換酒用：把各牌子放進同一個群組，就能互相替換（資料庫未升級時隱藏） -->
+        <select id="new-ingredient-group" class="group-select" title="可替換群組" hidden>
+          <option value="">不屬於換酒群組</option>
+        </select>
         <button type="submit" class="btn btn-small btn-primary">新增原料</button>
+      </form>
+
+      <h2>可替換群組（換酒）</h2>
+      <p id="group-hint" class="group-hint">
+        同一個群組裡、單位相同的原料可以互相替換。例如「琴酒類」放進琴酒、Bombay、Tanqueray，
+        點 Gin Fizz 時就能把配方裡的琴酒換成其他牌子，用量照原酒譜。
+        原料要加入哪個群組，在上面新增原料或按「編輯」時選。
+      </p>
+      <ul id="group-list" class="group-list">
+        <li class="placeholder">尚無群組</li>
+      </ul>
+      <form id="group-add-form" class="add-form">
+        <input type="text" id="new-group-name" placeholder="群組名稱（例：琴酒類）" required>
+        <button type="submit" class="btn btn-small btn-primary">新增群組</button>
       </form>
     </section>
   </main>

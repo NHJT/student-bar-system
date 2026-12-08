@@ -22,7 +22,8 @@ backend/
   models.py        # Pydantic 模型
   seed_data.py     # 酒吧真實菜單（飲品/原料/配方），會先清空再寫入
   update_recipes.py # 只更新原料與配方，保留訂單（營運中改配方用這支）
-  inventory.py     # 配方庫存連動（下單扣料/取消退料/補貨警示）
+  inventory.py     # 配方庫存連動（下單扣料/取消退料/補貨警示），寫庫存異動紀錄
+  substitutions.py # 換酒：可替換群組的規則、點單驗證、每杯換酒紀錄
   summary.py       # 每日結算：彙總寫進 daily_summary，原始訂單存 historical_orders
   scheduler.py     # 每天 23:59 觸發結算的排程
   ws.py            # WebSocket 連線管理
@@ -33,6 +34,7 @@ backend/
     recipes.py     # 配方 API
     stats.py       # 後台儀表板統計 API
     history.py     # 歷史數據 API
+    substitutes.py # 換酒：可替換群組管理、各飲品可換的選項
 frontend/
   index.html       # 角色選擇首頁
   waiter.html      # 服務生：待送達佇列（置頂）、購物車式點餐、標記付款、修改／取消
@@ -205,12 +207,15 @@ ml 只是估值。這種列在 `MENU` 裡用 `est("1 吧匙")` 標記，會寫�
 | 資料表 | 欄位 |
 |---|---|
 | drinks | id, name, category, is_available |
-| ingredients | id, name, unit, current_stock, reorder_point |
+| ingredients | id, name, unit, current_stock, reorder_point, is_unlimited, substitute_group_id |
+| substitute_groups | id, name（換酒的可替換群組） |
+| order_item_substitutions | order_item_id, from/to_ingredient_id, from_name, to_name, quantity, unit（每杯換了什麼，名稱是快照） |
+| stock_movements | ingredient_id, ingredient_name, unit, quantity（正加負減）, kind, group_id, order_item_id, note, created_at（庫存異動紀錄） |
 | recipes | drink_id, ingredient_id, quantity_needed |
 | daily_summary | business_date, total_orders, drinks_sold, avg_prep_minutes, max_wait_minutes, overdue_orders, edit_rate, unpaid_orders, top_drinks |
 | historical_orders | business_date, order_id, table_number, items, item_count, quantity, status, placed_at, started_at, completed_at, delivered_at, payment_status, payment_completed_at, is_modified, modify_count |
 | order_groups | id, table_number, status, payment_status, payment_completed_at, edit_count, placed_at, started_at, completed_at, delivered_at |
-| order_items | id, group_id, drink_id, quantity, special_request, status |
+| order_items | id, group_id, drink_id, quantity, special_request, status, unit_price, stock_logged |
 
 `edit_count` 記錄服務生修改該筆訂單的次數，作為輸入錯誤率的量測依據。
 新增欄位時要同時登記到 `database.py` 的 `_MIGRATIONS`，既有的資料庫執行
@@ -328,8 +333,9 @@ POST /api/history/settle             立刻結算今天（重複執行會覆蓋�
 - 配方照舊保留，`recipes` 的資料完全不動
 - 原料列表顯示「無限制」徽章，庫存與補貨點顯示「—」，並集中放在列表下方
 
-實作上只在 `inventory.py` 的 `_RECIPE_SQL` 加了 `AND NOT i.is_unlimited`：
-扣料、退料、缺料檢查三件事都走那條 SQL，排除一次就全部生效。
+實作上在 `inventory.py` 計算用量時（`usage_for`，以及舊訂單退料用的 `_RECIPE_SQL`）
+跳過 `is_unlimited` 的原料，扣料、退料、缺料檢查三件事一起生效；換酒換上的牌子
+如果是無限制供應，一樣不扣。
 
 `current_stock` / `reorder_point` 的數字**仍然留在資料庫裡**，編輯時只是把輸入框
 停用。取消勾選就接回原本的值，並提示「無限制期間沒有記錄扣庫存，請重新盤點」
@@ -338,6 +344,60 @@ POST /api/history/settle             立刻結算今天（重複執行會覆蓋�
 之後做補貨點／EOQ 分析時**預設排除** `is_unlimited` 的原料（它們沒有有意義的
 消耗紀錄）。`GET /api/ingredients` 是 `SELECT *`，回傳已經包含這個欄位。
 歷史結算與 CSV 匯出只處理訂單、不輸出原料，格式不受影響。
+
+### 換酒（可替換群組）
+
+客人點 Gin Fizz 想指定 Bombay，就把配方裡的「琴酒」換成「Bombay」。
+配方照舊指向通稱「琴酒」，不用改名、不用改配方；各牌子另外建成原料，
+再和通稱放進同一個**可替換群組**。
+
+**怎麼新增牌子並加入群組**（後台儀表板 → 原料管理）：
+
+1. 「可替換群組（換酒）」區塊輸入群組名稱（例：琴酒類）→ 新增群組。
+2. 在原料新增表單填牌子（例：Bombay，單位 ml，庫存），右邊的下拉選「琴酒類」→ 新增原料。
+3. 通稱「琴酒」本身也要放進群組：在它那一列按「編輯」，下拉選「琴酒類」→ 儲存。
+4. 完成後群組區塊會列出成員：琴酒類　Bombay（ml）、琴酒（ml）。
+
+規則（前後端共用 `substitutions.py` 的同一條查詢）：
+
+- 配方裡的原料 X 屬於某個群組，就能換成**同群組、同單位**、而且**不在這杯配方裡**的其他原料。
+- 用量照原酒譜（琴酒 50 ml → Bombay 50 ml），不處理價差，售價不變。
+- 缺貨的牌子在換酒選單裡照樣列出、標「（缺貨）」，但不能選；真的不夠時下單回 409。
+- 不合規則的換酒（不同群組、不同單位、同一原料換兩次…）後端一律 400，不相信前端。
+
+點單流程：服務生選好飲料，配方裡有可換的原料時會出現「🔁 換酒」鈕，展開後每個
+可換的原料一個下拉，第一項是「原酒譜」。加入購物車後，換過的那一杯在購物車裡
+仍可改選別支或改回原酒譜。吧台卡片、服務生的訂單、後台訂單總覽都會用藍色的
+「🔁 換酒：琴酒 → Bombay」標出來。
+
+- **下單時選的換酒不算修改**；下單後用「修改訂單」改了換酒（含改回原酒譜）才算，
+  `edit_count` +1，計入訂單修改率。
+- 結算寫進 `historical_orders.notes`，和備註接在一起，例如
+  `Gin Fizz:少冰；換 琴酒→Bombay`、`Gin Fizz:換 琴酒→Bombay`（品名後面沿用原本的半形冒號）。
+- 換酒紀錄存的是名稱快照：之後刪掉群組或原料，已成立的訂單仍顯示當初換了什麼。
+  刪除群組不會刪掉裡面的原料，只是它們不能再互相替換。
+
+### 庫存異動紀錄
+
+每一次扣料、退料都會在 `stock_movements` 記一筆：原料、數量（負數扣、正數加回）、
+類型、關聯的訂單（`group_id`）與杯（`order_item_id`）、時間。類型目前用到兩種：
+
+| kind | 意思 |
+|---|---|
+| `sale_deduct` | 營業扣除（下單、修改訂單後重扣） |
+| `cancel_return` | 取消加回（取消訂單、單杯取消、修改訂單前先退回舊品項） |
+| `non_sale_use` / `purchase` / `stock_adjust` | 非營業使用／進貨／盤點調整，先保留，還沒有畫面會寫入 |
+
+**取消和修改時，加回的量照這張表記下的實際扣除量**，不拿現在的配方重算：
+下單後改了配方、或這杯換過酒，加回的都是當初真正扣掉的那支、那個量。
+每杯只加回「扣除 − 已加回」的淨額，所以單杯取消後再整張取消，料只會加回一次。
+
+紀錄上線之前成立的舊訂單（`order_items.stock_logged` 是空的）沒有扣料紀錄可查，
+退料時退回依目前配方計算，但已經取消過的杯子會跳過，同樣不會加回兩次。
+
+結算不會刪除 `stock_movements`、`order_item_substitutions`，也不會刪除訂單；
+`cleanup_test_orders.py` 刪測試訂單時，換酒紀錄會隨訂單一起刪除，
+庫存異動紀錄則保留（它沒有外鍵，和 `order_events` 一樣）。
 
 ## Andon 超時門檻
 

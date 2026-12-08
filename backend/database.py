@@ -133,6 +133,12 @@ _MIGRATIONS = [
     ("order_events", "prev_delivered_at", "TIMESTAMPTZ"),
     # 配方數字的來源註記（換算估值 vs 酒譜原始數字）
     ("recipes", "note", "TEXT"),
+    # 換酒：原料所屬的可替換群組。substitute_groups 表由 schema.sql 先建好，
+    # 這裡才參照得到。既有原料一律是 NULL（不屬於任何群組）
+    ("ingredients", "substitute_group_id",
+     "INTEGER REFERENCES substitute_groups (id) ON DELETE SET NULL"),
+    # 這一杯扣的料有沒有記進 stock_movements。既有訂單一律 NULL（舊訂單）
+    ("order_items", "stock_logged", "BOOLEAN"),
 ]
 
 
@@ -162,6 +168,26 @@ def table_exists(conn: Connection, table: str) -> bool:
         conn.execute(
             text("SELECT to_regclass(:name)"), {"name": f"public.{table}"}
         ).scalar()
+    )
+
+
+def stock_ledger_ready(conn: Connection) -> bool:
+    """庫存異動紀錄需要的表與欄位都在不在。
+
+    程式可能比 migration 先部署上去：還沒跑 init_db.py 的資料庫就照舊扣庫存、
+    不記錄，也不會因為少了這張表而整個下單失敗。只查系統目錄，不會打壞交易。
+    """
+    return table_exists(conn, "stock_movements") and _column_exists(
+        conn, "order_items", "stock_logged"
+    )
+
+
+def substitutions_ready(conn: Connection) -> bool:
+    """換酒需要的表與欄位都在不在。不在時換酒功能整個不出現，其餘照常。"""
+    return (
+        table_exists(conn, "substitute_groups")
+        and table_exists(conn, "order_item_substitutions")
+        and _column_exists(conn, "ingredients", "substitute_group_id")
     )
 
 
@@ -214,6 +240,10 @@ def pending_migrations() -> list[str]:
                 conn, "order_events"
             ):
                 notes.append("還沒有 order_events 表，退回上一個狀態會失敗")
+            if table_exists(conn, "order_items") and not stock_ledger_ready(conn):
+                notes.append("還沒有 stock_movements 表，下單照常扣庫存，但不會記錄庫存異動")
+            if table_exists(conn, "ingredients") and not substitutions_ready(conn):
+                notes.append("還沒有換酒相關的資料表，換酒功能不會出現")
     except Exception:  # 連不上資料庫時交給呼叫端既有的錯誤處理
         return []
     return notes

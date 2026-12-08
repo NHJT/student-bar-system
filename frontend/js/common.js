@@ -514,6 +514,20 @@ function statusBadge(status) {
   return `<span class="badge badge-${status}">${STATUS_LABELS[status] ?? status}</span>`;
 }
 
+// 換酒：這一杯換了哪些原料，例如「琴酒 → Bombay」。名稱是下單當下存的快照，
+// 之後原料改名或刪掉都照樣顯示。沒換酒就是空字串
+function swapText(item) {
+  return (item.substitutions ?? [])
+    .map((s) => `${s.from_name} → ${s.to_name}`)
+    .join("、");
+}
+
+// 訂單卡片上的換酒列：和備註一樣獨佔一行、做大，吧台不能漏看
+function swapLine(item) {
+  const text = swapText(item);
+  return text ? `<span class="order-swap">🔁 換酒：${escapeHtml(text)}</span>` : "";
+}
+
 // ---------------------------------------------------------------------------
 // 右上角的連線狀態列。
 //

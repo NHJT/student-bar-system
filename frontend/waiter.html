@@ -41,6 +41,12 @@
           <label class="field">特殊需求
             <input type="text" id="special-request" placeholder="例：少冰、去薄荷">
           </label>
+          <!-- 換酒：這杯配方裡有可以換牌子的原料才會出現（規則見 README「換酒」） -->
+          <div id="swap-box" class="swap-box" hidden>
+            <button type="button" id="swap-toggle" class="btn btn-small btn-ghost"
+                    aria-expanded="false">🔁 換酒</button>
+            <div id="swap-picker" class="swap-picker" hidden></div>
+          </div>
           <button type="submit" class="btn btn-action btn-primary">＋ 加入訂單</button>
         </form>
 

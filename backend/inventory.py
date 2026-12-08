@@ -30,48 +30,147 @@ _ADJUST_SQL = text(
 )
 
 
-def check_and_deduct(
-    db: Connection, drink_id: int, quantity: int
-) -> tuple[list[int], list[str]]:
-    """依配方扣減庫存（未 commit，由呼叫端決定）。
-
-    回傳 (受影響的 ingredient_id 列表, 缺料訊息列表)。
-    只要有任何一項不足就完全不扣，回傳缺料訊息。
+# ---------------------------------------------------------------------------
+# 以「一杯」為單位扣料與加回，並寫進 stock_movements（庫存異動紀錄）。
+#
+# 為什麼要記：取消、修改訂單時，加回的量要等於「當初實際扣掉的量」，
+# 而不是拿現在的配方重算——中間經理改過配方，或這杯換過酒，重算都會算錯。
+# 有了紀錄，加回時只看這一杯在紀錄上的淨扣除量（扣除 + 已加回），
+# 所以已經加回過的杯子淨額是 0，同一杯不可能被加回兩次。
+# ---------------------------------------------------------------------------
+_RECIPE_ALL_SQL = text(
     """
-    rows = db.execute(_RECIPE_SQL, {"drink_id": drink_id}).fetchall()
-    shortages = []
-    for row in rows:
-        need = row.quantity_needed * quantity
-        if row.current_stock < need:
-            shortages.append(
-                f"{row.name} 需要 {round(need, 3)} {row.unit}"
-                f"（僅剩 {round(row.current_stock, 3)} {row.unit}）"
-            )
+    SELECT r.ingredient_id, r.quantity_needed,
+           i.name, i.unit, i.current_stock, i.is_unlimited
+    FROM recipes r
+    JOIN ingredients i ON i.id = r.ingredient_id
+    WHERE r.drink_id = :drink_id
+    ORDER BY r.ingredient_id
+    """
+)
+
+_INGREDIENT_SQL = text(
+    "SELECT id AS ingredient_id, name, unit, current_stock, is_unlimited "
+    "FROM ingredients WHERE id = :id"
+)
+
+_LOG_SQL = text(
+    """
+    INSERT INTO stock_movements
+        (ingredient_id, ingredient_name, unit, quantity, kind,
+         group_id, order_item_id, note)
+    VALUES (:ingredient_id, :name, :unit, :quantity, :kind,
+            :group_id, :order_item_id, :note)
+    """
+)
+
+# 這一杯在紀錄上的淨扣除量（負數），依原料加總
+_NET_SQL = text(
+    """
+    SELECT ingredient_id, MIN(ingredient_name) AS name, MIN(unit) AS unit,
+           SUM(quantity) AS net
+    FROM stock_movements
+    WHERE order_item_id = :item_id AND kind IN ('sale_deduct', 'cancel_return')
+    GROUP BY ingredient_id
+    ORDER BY ingredient_id
+    """
+)
+
+
+def log_movement(db: Connection, *, ingredient_id, name, unit, quantity, kind,
+                 group_id=None, order_item_id=None, note=None) -> None:
+    """記一筆庫存異動（未 commit）。quantity 正數是增加、負數是減少。"""
+    db.execute(_LOG_SQL, {
+        "ingredient_id": ingredient_id, "name": name, "unit": unit,
+        "quantity": round(quantity, 3), "kind": kind,
+        "group_id": group_id, "order_item_id": order_item_id, "note": note,
+    })
+
+
+def usage_for(db: Connection, drink_id: int, quantity: int,
+              swaps: dict[int, int]) -> list[dict]:
+    """這幾杯實際要扣的原料：配方套用換酒之後的結果，用量照原酒譜。
+
+    swaps 是 {被換掉的原料 id: 換上的原料 id}，呼叫前已經驗證過。
+    無限制供應的原料不扣、不列（不論是原本的還是換上的）。
+    """
+    usage = []
+    for row in db.execute(_RECIPE_ALL_SQL, {"drink_id": drink_id}).mappings().all():
+        ing = dict(row)
+        to_id = swaps.get(row["ingredient_id"])
+        if to_id is not None:
+            ing = dict(db.execute(_INGREDIENT_SQL, {"id": to_id}).mappings().one())
+        if ing["is_unlimited"]:
+            continue
+        usage.append({
+            "ingredient_id": ing["ingredient_id"], "name": ing["name"],
+            "unit": ing["unit"], "current_stock": ing["current_stock"],
+            "need": row["quantity_needed"] * quantity,
+        })
+    return usage
+
+
+def deduct_item(db: Connection, *, drink_id: int, quantity: int,
+                swaps: dict[int, int], group_id: int, order_item_id: int,
+                log: bool, note: str) -> tuple[list[int], list[str]]:
+    """扣一杯（或舊格式的多杯）的料，並記進庫存異動紀錄（未 commit）。
+
+    回傳 (受影響的原料 id, 缺料訊息)。有任何一項不足就完全不扣。
+    log=False 是給還沒跑 migration、沒有 stock_movements 表的資料庫用的。
+    """
+    usage = usage_for(db, drink_id, quantity, swaps)
+    shortages = [
+        f"{u['name']} 需要 {round(u['need'], 3)} {u['unit']}"
+        f"（僅剩 {round(u['current_stock'], 3)} {u['unit']}）"
+        for u in usage if u["current_stock"] < u["need"]
+    ]
     if shortages:
         return [], shortages
+    for u in usage:
+        db.execute(_ADJUST_SQL, {"delta": -u["need"], "ingredient_id": u["ingredient_id"]})
+        if log:
+            log_movement(db, ingredient_id=u["ingredient_id"], name=u["name"],
+                         unit=u["unit"], quantity=-u["need"], kind="sale_deduct",
+                         group_id=group_id, order_item_id=order_item_id, note=note)
+    return [u["ingredient_id"] for u in usage], []
 
+
+def restore_item(db: Connection, item: dict, *, group_id: int, ledger: bool,
+                 note: str) -> list[int]:
+    """把一杯扣掉的料加回庫存（未 commit），回傳受影響的原料 id。
+
+    - 有扣料紀錄的杯子：照紀錄加回「實際扣掉、還沒加回過」的量。
+      已經取消過的杯子淨額是 0，什麼都不會加。
+    - 紀錄上線之前的舊訂單：沒有紀錄可查，只能依目前配方加回；
+      已經取消過的杯子跳過，不再加回第二次。
+    """
+    logged = ledger and db.execute(
+        text("SELECT stock_logged FROM order_items WHERE id = :id"), {"id": item["id"]}
+    ).scalar()
+    if logged:
+        affected = []
+        for r in db.execute(_NET_SQL, {"item_id": item["id"]}).fetchall():
+            back = round(-r.net, 3)
+            if back <= 0:
+                continue
+            db.execute(_ADJUST_SQL, {"delta": back, "ingredient_id": r.ingredient_id})
+            log_movement(db, ingredient_id=r.ingredient_id, name=r.name, unit=r.unit,
+                         quantity=back, kind="cancel_return", group_id=group_id,
+                         order_item_id=item["id"], note=note)
+            affected.append(r.ingredient_id)
+        return affected
+
+    if item["status"] == "cancelled":
+        return []
+    rows = db.execute(_RECIPE_SQL, {"drink_id": item["drink_id"]}).fetchall()
     for row in rows:
-        db.execute(
-            _ADJUST_SQL,
-            {
-                "delta": -row.quantity_needed * quantity,
-                "ingredient_id": row.ingredient_id,
-            },
-        )
-    return [row.ingredient_id for row in rows], []
-
-
-def restore(db: Connection, drink_id: int, quantity: int) -> list[int]:
-    """把一筆訂單的配方用量加回庫存（未 commit）。訂單尚未製作就取消時使用。"""
-    rows = db.execute(_RECIPE_SQL, {"drink_id": drink_id}).fetchall()
-    for row in rows:
-        db.execute(
-            _ADJUST_SQL,
-            {
-                "delta": row.quantity_needed * quantity,
-                "ingredient_id": row.ingredient_id,
-            },
-        )
+        back = row.quantity_needed * item["quantity"]
+        db.execute(_ADJUST_SQL, {"delta": back, "ingredient_id": row.ingredient_id})
+        if ledger:
+            log_movement(db, ingredient_id=row.ingredient_id, name=row.name,
+                         unit=row.unit, quantity=back, kind="cancel_return",
+                         group_id=group_id, order_item_id=item["id"],
+                         note=f"{note}（舊訂單，依目前配方加回）")
     return [row.ingredient_id for row in rows]
 
 

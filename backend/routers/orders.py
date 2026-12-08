@@ -10,12 +10,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from backend import inventory
+from backend import inventory, substitutions
 from backend.database import (
     APP_TIMEZONE,
     get_db,
     row_to_dict,
     rows_to_dicts,
+    stock_ledger_ready,
     table_exists,
 )
 from backend.models import (
@@ -115,8 +116,11 @@ def _items_of(db: Connection, group_ids: list[int]) -> dict[int, list[dict]]:
             {"ids": group_ids},
         )
     )
+    # 每杯的換酒紀錄（沒換就是空陣列；還沒有換酒表的資料庫也是空陣列）
+    swaps = substitutions.load(db, [row["id"] for row in rows])
     grouped: dict[int, list[dict]] = {gid: [] for gid in group_ids}
     for row in rows:
+        row["substitutions"] = swaps.get(row["id"], [])
         grouped[row.pop("group_id")].append(row)
     return grouped
 
@@ -238,11 +242,47 @@ def _validate_items(db: Connection, items: list[OrderItemIn]) -> None:
             raise HTTPException(status_code=409, detail=f"「{drink.name}」目前停售")
 
 
-def _deduct_items(db: Connection, items: list[OrderItemIn]) -> list[int]:
-    """依所有品項的配方扣庫存；任何一項不足就整張訂單拒收。"""
+def _resolve_swaps(db: Connection, items: list[OrderItemIn]) -> list[list[dict]]:
+    """逐杯驗證換酒要求（不合規則就 400），回傳每杯要存的換酒紀錄。"""
+    return [substitutions.resolve(db, item.drink_id, item.substitutions) for item in items]
+
+
+def _insert_and_deduct(
+    db: Connection, group_id: int, items: list[OrderItemIn],
+    swaps: list[list[dict]], note: str,
+) -> list[int]:
+    """逐杯寫入品項、存換酒紀錄、扣庫存並記進庫存異動紀錄（未 commit）。
+
+    任何一杯缺料就整張訂單拒收：rollback 會把這次寫入的訂單、品項、
+    換酒紀錄和已經扣掉的料一起撤回。
+    """
+    ledger = stock_ledger_ready(db)
     affected: list[int] = []
-    for item in items:
-        ids, shortages = inventory.check_and_deduct(db, item.drink_id, item.quantity)
+    for item, resolved in zip(items, swaps):
+        # unit_price 直接從 drinks 取當下的售價存成快照，
+        # 之後改售價不會影響已經成立的訂單；沒定價就是 NULL
+        item_id = db.execute(
+            text(
+                "INSERT INTO order_items "
+                "(group_id, drink_id, quantity, special_request, unit_price"
+                + (", stock_logged" if ledger else "") + ") "
+                "SELECT :group_id, :drink_id, :quantity, :special_request, d.price"
+                + (", TRUE" if ledger else "") + " "
+                "FROM drinks d WHERE d.id = :drink_id RETURNING id"
+            ),
+            {
+                "group_id": group_id,
+                "drink_id": item.drink_id,
+                "quantity": item.quantity,
+                "special_request": item.special_request,
+            },
+        ).scalar_one()
+        substitutions.save(db, item_id, resolved)
+        ids, shortages = inventory.deduct_item(
+            db, drink_id=item.drink_id, quantity=item.quantity,
+            swaps={s["from_ingredient_id"]: s["to_ingredient_id"] for s in resolved},
+            group_id=group_id, order_item_id=item_id, log=ledger, note=note,
+        )
         if shortages:
             db.rollback()
             raise HTTPException(
@@ -252,33 +292,21 @@ def _deduct_items(db: Connection, items: list[OrderItemIn]) -> list[int]:
     return list(dict.fromkeys(affected))
 
 
-def _restore_items(db: Connection, items: list[dict]) -> list[int]:
+def _restore_items(
+    db: Connection, group_id: int, items: list[dict], note: str
+) -> list[int]:
+    """把這幾杯扣掉的料加回庫存（未 commit）。
+
+    照庫存異動紀錄加回實際扣掉的量，換過酒的就加回換上的那一支；
+    已經取消過的杯子不會再加回第二次。細節見 inventory.restore_item。
+    """
+    ledger = stock_ledger_ready(db)
     restored: list[int] = []
     for item in items:
-        restored.extend(inventory.restore(db, item["drink_id"], item["quantity"]))
+        restored.extend(
+            inventory.restore_item(db, item, group_id=group_id, ledger=ledger, note=note)
+        )
     return list(dict.fromkeys(restored))
-
-
-def _insert_items(db: Connection, group_id: int, items: list[OrderItemIn]) -> None:
-    # unit_price 直接從 drinks 取當下的售價存成快照，
-    # 之後經理改價不會影響已經成立的訂單；沒定價就是 NULL
-    db.execute(
-        text(
-            "INSERT INTO order_items "
-            "(group_id, drink_id, quantity, special_request, unit_price) "
-            "SELECT :group_id, :drink_id, :quantity, :special_request, d.price "
-            "FROM drinks d WHERE d.id = :drink_id"
-        ),
-        [
-            {
-                "group_id": group_id,
-                "drink_id": item.drink_id,
-                "quantity": item.quantity,
-                "special_request": item.special_request,
-            }
-            for item in items
-        ],
-    )
 
 
 @router.post("", status_code=201)
@@ -291,7 +319,7 @@ async def create_order(payload: OrderCreate, db: Connection = Depends(get_db)):
     原本的，沒有新增欄位，舊訂單的值原封不動。
     """
     _validate_items(db, payload.items)
-    affected = _deduct_items(db, payload.items)
+    swaps = _resolve_swaps(db, payload.items)
 
     group_id = db.execute(
         text(
@@ -302,7 +330,7 @@ async def create_order(payload: OrderCreate, db: Connection = Depends(get_db)):
         ),
         {"table_number": payload.table_number},
     ).scalar_one()
-    _insert_items(db, group_id, payload.items)
+    affected = _insert_and_deduct(db, group_id, payload.items, swaps, note="下單")
     db.commit()
 
     order = _get_or_404(db, group_id)
@@ -314,18 +342,25 @@ async def create_order(payload: OrderCreate, db: Connection = Depends(get_db)):
 def _items_differ(current: list[dict], incoming: list[OrderItemIn]) -> bool:
     """送出的品項和訂單現有的內容是不是真的不一樣。
 
-    只看飲品、數量、備註三件事，順序不算差異（同樣兩杯調換位置不是修改）。
+    看飲品、數量、備註、換酒四件事，順序不算差異（同樣兩杯調換位置不是修改）。
     備註的空字串和 None 視為相同，免得前端送 "" 就被當成改過。
+    下單後透過「修改訂單」改了換酒也算修改；下單時就選好的換酒不經過這裡。
     """
 
-    def key(drink_id, quantity, note):
+    def key(drink_id, quantity, note, swaps):
         # 備註統一成字串，None 和 "" 一樣，排序時也才不會拿 None 去比字串
-        return (drink_id, quantity, (note or "").strip())
+        return (drink_id, quantity, (note or "").strip(), tuple(sorted(swaps)))
 
     now = sorted(
-        key(i["drink_id"], i["quantity"], i["special_request"]) for i in current
+        key(i["drink_id"], i["quantity"], i["special_request"],
+            [(s["from_ingredient_id"], s["to_ingredient_id"]) for s in i["substitutions"]])
+        for i in current
     )
-    new = sorted(key(i.drink_id, i.quantity, i.special_request) for i in incoming)
+    new = sorted(
+        key(i.drink_id, i.quantity, i.special_request,
+            [(s.from_ingredient_id, s.to_ingredient_id) for s in i.substitutions])
+        for i in incoming
+    )
     return now != new
 
 
@@ -366,13 +401,15 @@ async def edit_order(
     affected: list[int] = []
     if payload.items is not None:
         _validate_items(db, payload.items)
-        restored = _restore_items(db, order["items"])
-        deducted = _deduct_items(db, payload.items)
-        affected = list(dict.fromkeys(restored + deducted))
+        swaps = _resolve_swaps(db, payload.items)
+        # 先照紀錄把舊品項扣掉的料加回，再換成新品項重扣；同一個 transaction，
+        # 新內容缺料時 rollback 會連加回的部分一起撤銷，庫存回到修改前
+        restored = _restore_items(db, group_id, order["items"], note="修改訂單")
         db.execute(
             text("DELETE FROM order_items WHERE group_id = :id"), {"id": group_id}
         )
-        _insert_items(db, group_id, payload.items)
+        deducted = _insert_and_deduct(db, group_id, payload.items, swaps, note="修改訂單")
+        affected = list(dict.fromkeys(restored + deducted))
 
     sets = []
     params = {"id": group_id}
@@ -598,7 +635,7 @@ async def update_status(
     # 還沒開始製作就取消 → 把配方用量退回庫存
     restored: list[int] = []
     if target == "cancelled" and current == "new":
-        restored = _restore_items(db, order["items"])
+        restored = _restore_items(db, group_id, order["items"], note="取消訂單")
 
     db.commit()
     updated = _get_or_404(db, group_id)
@@ -638,7 +675,7 @@ async def update_item_status(
     # 整張訂單都還沒開工時取消某個品項 → 退回該品項的料
     restored: list[int] = []
     if target == "cancelled" and current == "new":
-        restored = _restore_items(db, [item])
+        restored = _restore_items(db, group_id, [item], note="單杯取消")
 
     db.commit()
     updated = _get_or_404(db, group_id)
