@@ -11,7 +11,7 @@ Python + FastAPI + PostgreSQL 後端，原生 HTML/CSS/JavaScript 前端，WebSo
 Procfile           # Railway/Heroku 啟動指令
 railway.toml       # Railway 部署設定
 init_db.py         # 部署後手動執行的資料表初始化腳本
-cleanup_test_orders.py   # 一次性：清除測試訂單與歷史資料（預設只盤點，--execute 才刪）
+cleanup_test_orders.py   # 一次性：清除測試訂單與歷史資料，依庫存異動紀錄加回庫存（預設只盤點，--execute 才刪）
 backfill_history_notes.py # 一次性：把已結算日子的備註補回 historical_orders.notes
 set_drink_prices.py      # 一次性：批次設定酒單價格
 export_recipes.py        # 唯讀：把酒單／酒譜／原料匯出成 CSV 到 exports/（只做 SELECT）
@@ -373,7 +373,8 @@ POST /api/history/settle             立刻結算今天（重複執行會覆蓋�
 - **下單時選的換酒不算修改**；下單後用「修改訂單」改了換酒（含改回原酒譜）才算，
   `edit_count` +1，計入訂單修改率。
 - 結算寫進 `historical_orders.notes`，和備註接在一起，例如
-  `Gin Fizz:少冰；換 琴酒→Bombay`、`Gin Fizz:換 琴酒→Bombay`（品名後面沿用原本的半形冒號）。
+  `Gin Fizz：少冰；換 琴酒→Bombay`、`Gin Fizz：換 琴酒→Bombay`。品名後面用全形冒號；
+  改版前已經結算的日子仍是半形「:」，沒有回頭改寫。
 - 換酒紀錄存的是名稱快照：之後刪掉群組或原料，已成立的訂單仍顯示當初換了什麼。
   刪除群組不會刪掉裡面的原料，只是它們不能再互相替換。
 
@@ -396,8 +397,9 @@ POST /api/history/settle             立刻結算今天（重複執行會覆蓋�
 退料時退回依目前配方計算，但已經取消過的杯子會跳過，同樣不會加回兩次。
 
 結算不會刪除 `stock_movements`、`order_item_substitutions`，也不會刪除訂單；
-`cleanup_test_orders.py` 刪測試訂單時，換酒紀錄會隨訂單一起刪除，
-庫存異動紀錄則保留（它沒有外鍵，和 `order_events` 一樣）。
+`cleanup_test_orders.py` 刪測試訂單時，會先依庫存異動紀錄把這些訂單淨扣的料
+加回庫存，再一起刪掉它們的庫存異動紀錄與換酒紀錄，全部在同一個 transaction 裡。
+升級前的舊訂單沒有扣料紀錄，不會加回（盤點時會列出杯數）。
 
 ## Andon 超時門檻
 

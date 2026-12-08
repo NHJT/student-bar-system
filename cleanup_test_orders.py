@@ -36,10 +36,21 @@
 底下的 order_items 與 order_events，加上 historical_orders 與 daily_summary
 裡 business_date 等於那一天的資料。只動這一天，前後都不受影響。
 
-兩種模式都完全不會碰 drinks、ingredients、recipes，也不調整任何庫存數字——
-這支腳本的 SQL 只出現上面那五張表。
+庫存與換酒紀錄（兩種模式都一樣）
+--------------------------------
+    stock_movements           庫存異動紀錄。group_id / order_item_id 指向訂單與杯
+    order_item_substitutions  每杯的換酒紀錄。order_item_id → order_items.id
 
-注意：刪除訂單不會把當初扣掉的原料加回庫存（依要求不動庫存數量）。
+刪訂單之前，先依 stock_movements 把這些訂單「淨扣」的料加回 ingredients.current_stock
+（營業扣除 + 取消加回的合計；已經取消退過料的杯淨額是 0，不會重複加），
+再刪掉這些訂單的庫存異動紀錄與換酒紀錄，最後才刪訂單本身。
+加回、刪除全部在同一個 transaction 裡，任何一步失敗就整個回復。
+
+限制：庫存異動紀錄上線之前成立的舊訂單沒有扣料紀錄，無從得知當初扣了多少，
+這些杯不會加回庫存（盤點時會列出杯數），要校正請在後台手動調整。
+原料已經被刪掉的，也無法加回（盤點時會標示）。
+
+除了上面這一步加回庫存，不會改動 drinks、ingredients 的其他欄位或 recipes。
 """
 
 import argparse
@@ -150,6 +161,162 @@ def _day_tables(conn: Connection) -> list[str]:
     ]
 
 
+# ---------------------------------------------------------------------------
+# 庫存加回與換酒紀錄（兩種模式共用）。
+#
+# group_where 是挑出要刪的 order_groups 的條件，兩種模式各給各的；
+# 庫存異動紀錄同時看 group_id 與 order_item_id，任一個對上就算這批訂單的。
+# ---------------------------------------------------------------------------
+def _order_scope(day) -> tuple[str, dict]:
+    """要刪的訂單條件與參數。day=None 是時間界線模式。"""
+    if day is None:
+        return "placed_at < CAST(:cutoff AS timestamptz)", dict(_PARAMS)
+    return "placed_at::date = CAST(:day AS date)", {"day": day}
+
+
+def _groups_sql(group_where: str) -> str:
+    return f"SELECT id FROM order_groups WHERE {group_where}"
+
+
+def _movement_cond(group_where: str) -> str:
+    groups = _groups_sql(group_where)
+    return (
+        f"(group_id IN ({groups}) OR order_item_id IN "
+        f"(SELECT id FROM order_items WHERE group_id IN ({groups})))"
+    )
+
+
+def _restock_rows_sql(group_where: str) -> str:
+    """每個原料要加回多少：這批訂單在紀錄上的淨扣除量（只取淨額為負的）。"""
+    return f"""
+        SELECT m.ingredient_id,
+               MIN(m.ingredient_name) AS name, MIN(m.unit) AS unit,
+               -SUM(m.quantity) AS back,
+               (SELECT COUNT(*) FROM ingredients i WHERE i.id = m.ingredient_id) > 0
+                   AS still_exists
+        FROM stock_movements m
+        WHERE {_movement_cond(group_where)}
+          AND m.kind IN ('sale_deduct', 'cancel_return')
+        GROUP BY m.ingredient_id
+        HAVING SUM(m.quantity) < 0
+        ORDER BY name
+    """
+
+
+def survey_stock(conn: Connection, day) -> dict:
+    """盤點這批訂單的庫存加回量、庫存異動紀錄與換酒紀錄。純查詢。"""
+    from backend.database import _column_exists, table_exists
+
+    group_where, params = _order_scope(day)
+    groups = _groups_sql(group_where)
+    info = {
+        "ledger": table_exists(conn, "stock_movements"),
+        "subs": table_exists(conn, "order_item_substitutions"),
+        "restock": [],
+        "counts": {},
+    }
+    if info["ledger"]:
+        info["restock"] = [
+            dict(r)
+            for r in conn.execute(text(_restock_rows_sql(group_where)), params).mappings()
+        ]
+        info["counts"]["stock_movements"] = conn.execute(
+            text(f"SELECT COUNT(*) FROM stock_movements WHERE {_movement_cond(group_where)}"),
+            params,
+        ).scalar()
+    if info["subs"]:
+        info["counts"]["order_item_substitutions"] = conn.execute(
+            text(
+                "SELECT COUNT(*) FROM order_item_substitutions WHERE order_item_id IN "
+                f"(SELECT id FROM order_items WHERE group_id IN ({groups}))"
+            ),
+            params,
+        ).scalar()
+    # 沒有扣料紀錄的舊訂單：已取消的杯本來就退過料，不算
+    logged = (
+        "AND stock_logged IS NULL"
+        if _column_exists(conn, "order_items", "stock_logged")
+        else ""
+    )
+    info["legacy_items"] = conn.execute(
+        text(
+            f"SELECT COUNT(*) FROM order_items WHERE group_id IN ({groups}) "
+            f"AND status <> 'cancelled' {logged}"
+        ),
+        params,
+    ).scalar()
+    return info
+
+
+def link_tables(stock: dict) -> list[str]:
+    """這次會一起刪的紀錄表（資料庫有的才算）。"""
+    return [t for t in ("stock_movements", "order_item_substitutions") if t in stock["counts"]]
+
+
+def report_stock(stock: dict) -> int:
+    """印出庫存加回量與會一起刪掉的紀錄，回傳紀錄筆數合計。"""
+    print()
+    if stock["restock"]:
+        print("刪除前先依庫存異動紀錄把這些訂單淨扣的料加回庫存：")
+        for r in stock["restock"]:
+            note = "" if r["still_exists"] else "（原料已刪除，無法加回）"
+            print(f"  + {r['name']} {fmt_qty(r['back'])} {r['unit']}{note}")
+    else:
+        print("庫存異動紀錄上，這些訂單沒有需要加回的料。")
+    if not stock["ledger"]:
+        print("（資料庫還沒有 stock_movements 表，無從加回庫存）")
+    if stock["legacy_items"]:
+        print(
+            f"注意：其中 {stock['legacy_items']} 杯是升級前的舊訂單，沒有扣料紀錄，"
+            "這些杯的料不會加回；要校正請在後台手動調整。"
+        )
+    for table in link_tables(stock):
+        print(f"{table:<26}{stock['counts'][table]:>8} 筆會一起刪除")
+    return sum(stock["counts"].values())
+
+
+def restock_and_unlink(conn: Connection, day, stock: dict) -> dict:
+    """加回庫存，再刪掉這批訂單的庫存異動紀錄與換酒紀錄。
+
+    必須在刪 order_items / order_groups 之前呼叫（條件要靠它們找出這批訂單）。
+    不 commit，和刪訂單同一個 transaction。
+    """
+    group_where, params = _order_scope(day)
+    deleted = {}
+    if stock["ledger"]:
+        # ROUND 的寫法和 backend/inventory.py 扣料時相同，避免浮點誤差累積
+        conn.execute(
+            text(
+                f"""
+                UPDATE ingredients i
+                SET current_stock =
+                    ROUND((i.current_stock + r.back)::numeric, 3)::double precision
+                FROM ({_restock_rows_sql(group_where)}) r
+                WHERE i.id = r.ingredient_id
+                """
+            ),
+            params,
+        )
+        deleted["stock_movements"] = conn.execute(
+            text(f"DELETE FROM stock_movements WHERE {_movement_cond(group_where)}"),
+            params,
+        ).rowcount
+    if stock["subs"]:
+        deleted["order_item_substitutions"] = conn.execute(
+            text(
+                "DELETE FROM order_item_substitutions WHERE order_item_id IN "
+                "(SELECT id FROM order_items WHERE group_id IN "
+                f"({_groups_sql(group_where)}))"
+            ),
+            params,
+        ).rowcount
+    return deleted
+
+
+def fmt_qty(n) -> str:
+    return str(float(round(n, 3))).removesuffix(".0")
+
+
 def survey_day(conn: Connection, day) -> dict:
     """盤點指定營業日將被刪除的資料。純查詢，不改任何東西。"""
     tables = _day_tables(conn)
@@ -198,14 +365,9 @@ def report_day(plan: dict, day) -> int:
     if plan["counts"]["order_groups"]:
         print(f"當天訂單時間範圍：{_fmt(plan['first_at'])} ～ {_fmt(plan['last_at'])}")
     print(f"保留：其他營業日的 {plan['keep_orders']} 筆訂單，完全不受影響")
-    print("不會動到 drinks / ingredients / recipes，也不調整任何庫存數字")
+    print("不會動到 drinks / recipes；ingredients 只會照下面列的量加回庫存")
     if "order_events" not in plan["tables"]:
         print("（資料庫還沒有 order_events 表，這一張略過）")
-    if plan["counts"]["order_groups"]:
-        print(
-            "\n提醒：刪除訂單不會把當初扣掉的原料加回庫存（依要求不動庫存數量）。\n"
-            "      要校正請在經理後台手動調整。"
-        )
     return total
 
 
@@ -282,7 +444,7 @@ def report(plan: dict) -> int:
     print(f"{'合計':<20}{total:>8}")
     print()
     print(f"保留：{plan['keep_orders']} 筆訂單（placed_at 在界線之後）")
-    print("不會動到 drinks / ingredients / recipes，也不調整任何庫存數字")
+    print("不會動到 drinks / recipes；ingredients 只會照下面列的量加回庫存")
 
     # 界線當天的歷史資料不在範圍內（「2026-10-16 以前」取不含當天）。
     # 有資料的話講出來，免得以為一起刪掉了。
@@ -293,11 +455,6 @@ def report(plan: dict) -> int:
             f"{plan['history_on_cutoff']} 筆、daily_summary "
             f"{plan['summary_on_cutoff']} 筆，依界線定義**不在刪除範圍內**。\n"
             "      若這些也是測試資料，把 HISTORY_CUTOFF 改成 2026-10-17 再跑一次。"
-        )
-    if plan["order_groups"]["n"]:
-        print(
-            "\n提醒：刪除訂單不會把當初扣掉的原料加回庫存（依要求不動庫存數量）。\n"
-            "      要校正請在經理後台手動調整。"
         )
     return total
 
@@ -392,6 +549,8 @@ def main() -> int:
             tables = plan["tables"]
             total = report_day(plan, day)
             rerun = f"python cleanup_test_orders.py --date {day} --execute"
+        stock = survey_stock(conn, day)
+        total += report_stock(stock)
 
         if not args.execute:
             conn.rollback()
@@ -406,7 +565,10 @@ def main() -> int:
             print("\n沒有符合條件的資料，不需要刪除。")
             return 0
 
-        deleted = purge(conn) if day is None else purge_day(conn, day, tables)
+        # 先加回庫存、刪紀錄（要靠訂單還在才找得到是哪些），再刪訂單
+        deleted = restock_and_unlink(conn, day, stock)
+        deleted.update(purge(conn) if day is None else purge_day(conn, day, tables))
+        tables = tables + link_tables(stock)
         left = remaining(conn, tables)
         conn.commit()  # 到這裡才寫進去；上面任一步出錯都會整個回復
     except Exception as exc:
@@ -419,7 +581,7 @@ def main() -> int:
     finally:
         conn.close()
 
-    print("\n✓ 已刪除（單一 transaction）")
+    print("\n✓ 已加回庫存並刪除（單一 transaction）")
     print(f"{'資料表':<20}{'已刪除':>8}{'剩餘':>10}")
     print("─" * 40)
     for table in tables:

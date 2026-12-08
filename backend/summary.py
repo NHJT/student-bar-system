@@ -119,18 +119,18 @@ _SNAPSHOT_ORDERS_SQL = """
 
 # 各品項的備註組成一串，沒寫備註的品項略過；整張都沒有就是 NULL
 _NOTES_PLAIN = """
-           (SELECT string_agg(d.name || ':' || i.special_request, ' | ' ORDER BY i.id)
+           (SELECT string_agg(d.name || '：' || i.special_request, ' | ' ORDER BY i.id)
             FROM order_items i JOIN drinks d ON d.id = i.drink_id
             WHERE i.group_id = g.id
               AND i.special_request IS NOT NULL
               AND btrim(i.special_request) <> '')"""
 
-# 同上，再把換酒接在備註後面，例如「Gin Fizz:少冰；換 琴酒→Bombay」；
-# 沒寫備註只有換酒的杯子是「Gin Fizz:換 琴酒→Bombay」。
+# 同上，再把換酒接在備註後面，例如「Gin Fizz：少冰；換 琴酒→Bombay」；
+# 沒寫備註只有換酒的杯子是「Gin Fizz：換 琴酒→Bombay」。
 # 名稱用換酒當下存的快照，之後原料改名或刪掉都不影響
 _NOTES_WITH_SWAPS = """
            (SELECT string_agg(
-                       d.name || ':' || concat_ws('；',
+                       d.name || '：' || concat_ws('；',
                            CASE WHEN btrim(i.special_request) <> ''
                                 THEN i.special_request END,
                            sw.swaps),

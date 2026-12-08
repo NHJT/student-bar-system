@@ -33,7 +33,7 @@ DEFAULT_DATE = "2026-10-16"
 
 # 和結算時組 notes 的規則完全相同
 _NOTES_EXPR = """
-    (SELECT string_agg(d.name || ':' || i.special_request, ' | ' ORDER BY i.id)
+    (SELECT string_agg(d.name || '：' || i.special_request, ' | ' ORDER BY i.id)
      FROM order_items i JOIN drinks d ON d.id = i.drink_id
      WHERE i.group_id = h.order_id
        AND i.special_request IS NOT NULL

@@ -424,7 +424,7 @@ def test_settlement_notes_include_swaps(bar):
         conn.commit()
         notes = conn.execute(text("SELECT notes FROM historical_orders")).scalar()
     assert notes == (
-        "Gin Fizz:少冰；換 琴酒→Bombay | Gin Fizz:換 琴酒→Hendricks | Gin Fizz:多檸檬"
+        "Gin Fizz：少冰；換 琴酒→Bombay | Gin Fizz：換 琴酒→Hendricks | Gin Fizz：多檸檬"
     )
     # 結算不會刪掉訂單、換酒紀錄或庫存異動紀錄
     assert _scalar(engine, "SELECT COUNT(*) FROM order_items") == 4
