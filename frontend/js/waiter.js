@@ -846,6 +846,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // 編輯模式：整張訂單的品項就地變成可編輯清單。
+  // 不提供「＋ 新增品項」：一杯一張單，要加飲料就另開一張新單。
   // 已經開始製作的訂單只開放改桌號，品項區塊整個不渲染。
   function editRow(o) {
     const canEditItems = o.status === "new";
@@ -863,9 +864,6 @@ document.addEventListener("DOMContentLoaded", () => {
                <p id="edit-money" class="edit-hint"></p>`
             : '<p class="edit-hint">已經開始製作，只能改桌號。</p>'}
           <div class="edit-actions">
-            ${canEditItems
-              ? `<button class="btn btn-small btn-ghost" data-add-item="${o.id}">＋ 新增品項</button>`
-              : ""}
             <button class="btn btn-small btn-primary" data-save="${o.id}">儲存修改</button>
             <button class="btn btn-small btn-ghost" data-discard="${o.id}">放棄</button>
           </div>
@@ -1017,7 +1015,7 @@ document.addEventListener("DOMContentLoaded", () => {
   orderList.addEventListener("click", async (e) => {
     const btn = e.target.closest("button");
     if (!btn) return;
-    const { pay, edit, cancel, save, discard, addItem, removeItem,
+    const { pay, edit, cancel, save, discard, removeItem,
             toggleSettled, paylistToggle, finish, from } = btn.dataset;
 
     // 清單展開／收合只影響畫面
@@ -1035,14 +1033,7 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
-    // 編輯表單內的加／減品項只動畫面，不打 API
-    if (addItem !== undefined) {
-      document
-        .getElementById("edit-items")
-        .insertAdjacentHTML("beforeend", editItemRow(null));
-      updateEditMoney();
-      return;
-    }
+    // 編輯表單內的移除品項只動畫面，不打 API（10/16 以前的舊單才可能有多個品項）
     if (removeItem !== undefined) {
       const rows = document.querySelectorAll("#edit-items [data-edit-item]");
       if (rows.length <= 1) {
