@@ -150,13 +150,11 @@ function delayLabel(order) {
     formatTime(order.delay.serve_at)} 出酒</span>`;
 }
 
-// 「👤 ○○ 製作中」：製作中的單寫誰在做；做完的寫是誰做的
+// 「👤 ○○」：誰認領（製作）這張單。旁邊的狀態標籤已經寫了製作中／待送達，
+// 這裡不再重複寫狀態
 function claimBadge(order) {
   if (!order.claimed_by) return "";
-  const name = escapeHtml(order.claimed_by);
-  return order.status === "preparing"
-    ? `<span class="badge badge-claim">👤 ${name} 製作中</span>`
-    : `<span class="badge badge-claim">👤 ${name}</span>`;
+  return `<span class="badge badge-claim">👤 ${escapeHtml(order.claimed_by)}</span>`;
 }
 
 // 延後到點自動恢復時要重畫畫面（標籤拿掉、計時開始、吧台重新排序）。
