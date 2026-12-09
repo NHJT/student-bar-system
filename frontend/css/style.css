@@ -635,6 +635,17 @@ form input, form select,
 .staff-dialog h2, .delay-dialog h2 { font-size: 1.1rem; margin-bottom: .5rem; }
 .staff-dialog-hint, .delay-hint, .delay-order { font-size: .85rem; color: var(--muted); line-height: 1.5; }
 .delay-order { color: var(--text); font-weight: 600; }
+.staff-add { display: flex; gap: .5rem; margin-top: .9rem; }
+.staff-add input {
+  flex: 1 1 auto; min-width: 0; height: 2.5rem; padding: 0 .6rem;
+  border: 1px solid var(--border); border-radius: 8px; font-size: 1rem;
+  color: var(--text); background: var(--panel);
+}
+.staff-add .btn { flex: none; }
+.staff-error { color: var(--danger); font-size: .85rem; margin-top: .35rem; min-height: 1em; }
+.staff-options:empty { display: none; }
+/* 說明文字佔滿整列，不要被擠在第一格裡一直換行 */
+.staff-options .placeholder { grid-column: 1 / -1; }
 .staff-options { display: grid; grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr)); gap: .5rem; margin: .9rem 0; }
 .staff-option {
   background: var(--tint-blue); color: var(--text); border: 1px solid var(--border);

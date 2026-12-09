@@ -64,22 +64,54 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // 跳出選名字的視窗，回傳選到的名字（按取消回 ""）
+  const staffInput = document.getElementById("staff-input");
+  const staffError = document.getElementById("staff-error");
+  let activeStaff = []; // 選單裡啟用中的名字
+
   async function pickName() {
     staffOptions.innerHTML = '<p class="placeholder">載入中…</p>';
+    staffInput.value = "";
+    staffError.textContent = "";
     staffDialog.showModal();
+    staffInput.focus();
     try {
       const { ready, staff } = await apiGet("/staff?active_only=true");
+      activeStaff = staff.map((s) => s.name);
       staffOptions.innerHTML = staff.length
         ? staff.map((s) => `<button type="button" class="btn staff-option" data-name="${
             escapeHtml(s.name)}">${escapeHtml(s.name)}</button>`).join("")
-        : `<p class="placeholder">${ready
-            ? "名單是空的，請先到後台「工作人員名單」新增名字。"
-            : "資料庫還沒升級，請先執行 python init_db.py。"}</p>`;
+        : ready
+          ? ""
+          : '<p class="placeholder">資料庫還沒升級，請先執行 python init_db.py。</p>';
     } catch (err) {
       staffOptions.innerHTML = `<p class="placeholder">讀取失敗：${escapeHtml(err.message)}</p>`;
     }
     return new Promise((resolve) => { pickResolve = resolve; });
   }
+
+  // 直接輸入名字：加進工作人員名單（和後台新增是同一個 API），然後選它。
+  // 名單裡已經有的啟用中名字就直接選；已停用的要到後台重新啟用
+  document.getElementById("staff-add").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = staffInput.value.trim();
+    staffError.textContent = "";
+    if (!name) {
+      staffError.textContent = "請輸入名字";
+      return;
+    }
+    if (activeStaff.includes(name)) {
+      closePicker(name);
+      return;
+    }
+    try {
+      await apiSend("POST", "/staff", { name });
+      closePicker(name);
+    } catch (err) {
+      staffError.textContent = err.message === "名單裡已經有這個名字"
+        ? "這個名字已經停用，請到後台「工作人員名單」重新啟用"
+        : `沒有加入：${err.message}`;
+    }
+  });
   function closePicker(name) {
     if (name) {
       try {
