@@ -381,3 +381,67 @@ def test_delivered_delay_writes_note_without_existing_note(shop):
     d = client.post(f"/api/orders/{gid}/delay", json={"serve_at": _iso(10)}).json()["delay"]
     client.patch(f"/api/orders/{gid}/status", json={"status": "delivered", "actor": "服務生"})
     assert _note(client, gid) == f"({_hhmm(d['serve_at'])}出酒)"
+
+
+# ---------------------------------------------------------------------------
+# 誤按開始製作／送達後退回：延後接回去
+# ---------------------------------------------------------------------------
+def test_mistaken_start_then_revert_restores_delay(noted):
+    engine, client, gid = noted
+    _exec(engine, "UPDATE order_groups SET placed_at = NOW() - interval '30 minutes' "
+                  "WHERE id = :g", g=gid)
+    d = client.post(f"/api/orders/{gid}/delay", json={"serve_at": _iso(50)}).json()["delay"]
+    stamps = _stamps(engine, gid)
+    client.patch(f"/api/orders/{gid}/status", json={"status": "preparing", "actor": "小明"})
+    assert "出酒)" in _note(client, gid)                    # 誤按：延後結束，寫進備註
+    r = client.patch(f"/api/orders/{gid}/revert", json={"actor": "小明"}).json()
+
+    assert r["status"] == "new"
+    assert r["delay"]["serve_at"] == d["serve_at"]          # 同一個出酒時間
+    assert r["delay"]["resume_at"] == d["resume_at"]        # 一樣在出酒前 20 分鐘恢復
+    assert gid not in _overdue_ids(client)                  # 暫停計時，不會超時
+    assert _note(client, gid) == "藍衣服外國人"              # 備註裡的出酒時間拿掉（標籤又出現了）
+    assert _stamps(engine, gid)[0] == stamps[0]             # 下單時間不變
+    assert [e[0] for e in _events(client, gid)] == [
+        "delay", "resume", "start", "revert", "delay"]
+    assert "退回後接回延後" in _events(client, gid)[-1][2]
+
+    # 之後真的開始製作：備註再寫一次，只寫一次
+    client.patch(f"/api/orders/{gid}/status", json={"status": "preparing", "actor": "小明"})
+    assert _note(client, gid) == f"藍衣服外國人 ({_hhmm(d['serve_at'])}出酒)"
+
+
+def test_mistaken_delivery_then_revert_restores_delay(shop):
+    engine, client, order = shop
+    gid = order()
+    for s in ("preparing", "completed"):
+        client.patch(f"/api/orders/{gid}/status", json={"status": s, "actor": "小明"})
+    d = client.post(f"/api/orders/{gid}/delay", json={"serve_at": _iso(15)}).json()["delay"]
+    client.patch(f"/api/orders/{gid}/status", json={"status": "delivered", "actor": "服務生"})
+    r = client.patch(f"/api/orders/{gid}/revert", json={"actor": "服務生"}).json()
+    assert r["status"] == "completed"
+    assert r["delay"]["serve_at"] == d["serve_at"] == r["delay"]["resume_at"]
+    assert _note(client, gid) is None                       # 原本沒有備註，拿掉後回到空白
+
+
+def test_revert_does_not_restore_when_resume_time_passed(noted):
+    """出酒時間已經不到 20 分鐘：接回去也不會暫停，照常從退回的那一刻計時。"""
+    engine, client, gid = noted
+    client.post(f"/api/orders/{gid}/delay", json={"serve_at": _iso(40)})
+    client.patch(f"/api/orders/{gid}/status", json={"status": "preparing", "actor": "小明"})
+    _exec(engine, "UPDATE order_delays SET serve_at = NOW() + interval '10 minutes' "
+                  "WHERE group_id = :g", g=gid)
+    r = client.patch(f"/api/orders/{gid}/revert", json={"actor": "小明"}).json()
+    assert r["delay"] is None
+    assert [e[0] for e in _events(client, gid)][-1] == "revert"
+    assert "出酒)" in _note(client, gid)                    # 標籤不會回來，備註保留
+
+
+def test_revert_after_auto_resume_does_not_restore(noted):
+    engine, client, gid = noted
+    client.post(f"/api/orders/{gid}/delay", json={"serve_at": _iso(40)})
+    _exec(engine, "UPDATE order_delays SET resume_at = NOW() - interval '1 minute' "
+                  "WHERE group_id = :g", g=gid)
+    client.patch(f"/api/orders/{gid}/status", json={"status": "preparing", "actor": "小明"})
+    r = client.patch(f"/api/orders/{gid}/revert", json={"actor": "小明"}).json()
+    assert r["delay"] is None                               # 已經自動恢復過，不接回

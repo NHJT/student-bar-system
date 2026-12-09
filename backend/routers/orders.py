@@ -597,6 +597,9 @@ async def revert_status(
     _log_revert(db, group_id, None, current, target, order, actor)
     after = _sync_group_status(db, group_id, current)
     _clear_claim_if_new(db, group_id, after)
+    # 誤按開始製作／送達又退回：延後是被那一步結束的，就接回去，不要開始計時
+    if after != current:
+        delays.restore_after_revert(db, group_id, after, actor)
     db.commit()
 
     updated = _get_or_404(db, group_id)
@@ -628,6 +631,8 @@ async def revert_item_status(
     _log_revert(db, group_id, item_id, current, target, order, actor)
     after = _sync_group_status(db, group_id, order["status"])
     _clear_claim_if_new(db, group_id, after)
+    if after != order["status"]:
+        delays.restore_after_revert(db, group_id, after, actor)
     db.commit()
 
     updated = _get_or_404(db, group_id)

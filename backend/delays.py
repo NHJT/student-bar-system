@@ -190,6 +190,59 @@ def end_active(conn: Connection, group_id: int, status: str, reason: str,
     return bool(ended)
 
 
+# 退回時，哪一種結束原因代表「延後是被剛才那一步結束的」：
+# 退回新訂單 ← 開始製作結束的；退回待送達 ← 送達結束的
+_UNDO_REASON = {"new": "started", "completed": "delivered"}
+
+
+def restore_after_revert(conn: Connection, group_id: int, status: str,
+                         actor: str | None) -> bool:
+    """誤按後退回：如果這張單的延後是被剛才退掉的那一步（開始製作／送達）結束的，
+    就把延後接回去（未 commit）。回傳有沒有接回去。
+
+    - 新訂單：在預計出酒前 20 分鐘才恢復計時；那個時間已經過了就不接，照常計時
+    - 待送達：預計出酒時間還沒到才接
+    - 誤按時寫進備註的「(21:30出酒)」拿掉，因為延後標籤又會出現；
+      之後真的開始製作或送達時會再寫一次
+    """
+    reason = _UNDO_REASON.get(status)
+    if reason is None or not delays_ready(conn):
+        return False
+    last = conn.execute(
+        text("SELECT stage, serve_at, end_reason, NOW() AS now FROM order_delays "
+             "WHERE group_id = :g ORDER BY id DESC LIMIT 1"),
+        {"g": group_id},
+    ).fetchone()
+    if last is None or last.stage != status or last.end_reason != reason:
+        return False
+    resume = last.serve_at - NEW_RESUME_LEAD if status == "new" else last.serve_at
+    if resume <= last.now:
+        return False
+    conn.execute(
+        text("INSERT INTO order_delays (group_id, stage, serve_at, resume_at, delayed_by) "
+             "VALUES (:g, :stage, :serve, :resume, :actor)"),
+        {"g": group_id, "stage": status, "serve": last.serve_at, "resume": resume,
+         "actor": order_log.clean_actor(actor)},
+    )
+    tag = f"({_hhmm(last.serve_at)}出酒)"
+    conn.execute(
+        text(
+            """
+            UPDATE order_items
+            SET special_request = NULLIF(btrim(replace(special_request, :tag, '')), '')
+            WHERE group_id = :g AND position(:tag IN special_request) > 0
+            """
+        ),
+        {"g": group_id, "tag": tag},
+    )
+    order_log.log_event(
+        conn, group_id=group_id, event_type="delay", from_status=status, to_status=status,
+        actor=actor,
+        detail=f"退回後接回延後：延後至 {_hhmm(last.serve_at)} 出酒，{_hhmm(resume)} 恢復計時",
+    )
+    return True
+
+
 def _parse(serve_at: str) -> datetime:
     try:
         ts = datetime.fromisoformat(serve_at.replace("Z", "+00:00"))
