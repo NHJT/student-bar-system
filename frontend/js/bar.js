@@ -42,9 +42,76 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // 已經跳過提醒的訂單，key = 訂單id:狀態（換一站會再提醒一次）
   const alerted = new Set();
+
+  // ---------------- 目前是誰（認領人） ----------------
+  // 名字存在這台裝置的 localStorage；沒有登入，這只是「這台現在誰在用」
+  const STAFF_KEY = "bar_staff_name";
+  const staffName = document.getElementById("staff-name");
+  const staffDialog = document.getElementById("staff-dialog");
+  const staffOptions = document.getElementById("staff-options");
+  let pickResolve = null;
+
+  function myName() {
+    try {
+      return localStorage.getItem(STAFF_KEY) || "";
+    } catch {
+      return "";
+    }
+  }
+  function renderMyName() {
+    staffName.textContent = myName() || "未選";
+    staffName.classList.toggle("staff-unset", !myName());
+  }
+
+  // 跳出選名字的視窗，回傳選到的名字（按取消回 ""）
+  async function pickName() {
+    staffOptions.innerHTML = '<p class="placeholder">載入中…</p>';
+    staffDialog.showModal();
+    try {
+      const { ready, staff } = await apiGet("/staff?active_only=true");
+      staffOptions.innerHTML = staff.length
+        ? staff.map((s) => `<button type="button" class="btn staff-option" data-name="${
+            escapeHtml(s.name)}">${escapeHtml(s.name)}</button>`).join("")
+        : `<p class="placeholder">${ready
+            ? "名單是空的，請先到後台「工作人員名單」新增名字。"
+            : "資料庫還沒升級，請先執行 python init_db.py。"}</p>`;
+    } catch (err) {
+      staffOptions.innerHTML = `<p class="placeholder">讀取失敗：${escapeHtml(err.message)}</p>`;
+    }
+    return new Promise((resolve) => { pickResolve = resolve; });
+  }
+  function closePicker(name) {
+    if (name) {
+      try {
+        localStorage.setItem(STAFF_KEY, name);
+      } catch { /* 無痕模式存不了，這次照樣用 */ }
+      renderMyName();
+    }
+    staffDialog.close();
+    pickResolve?.(name || myName());
+    pickResolve = null;
+  }
+  staffOptions.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-name]");
+    if (b) closePicker(b.dataset.name);
+  });
+  document.getElementById("staff-cancel").addEventListener("click", () => closePicker(""));
+  staffDialog.addEventListener("cancel", () => closePicker(""));
+  document.getElementById("staff-change").addEventListener("click", async () => {
+    await pickName();
+    await refresh(); // 「改由我做」按鈕要跟著目前的人變
+  });
+  renderMyName();
+
+  // 要記名字的動作（開始製作、改由我做）：還沒選就先選，選完再繼續
+  async function ensureName() {
+    return myName() || (await pickName());
+  }
   // 已完成／已送達的卡片：多列出四個階段的時間，方便事後核對
   function card(order) {
     const ref = order[ANDON_REF_FIELD[order.status]] ?? order.placed_at;
+    // 別人在做的單，給一顆「改由我做」
+    const takeOver = order.status === "preparing" && order.claimed_by !== myName();
     // 各品項狀態不一致時提示，讓吧台知道還有品項落後
     const mixed = new Set(order.items.map((i) => i.status)).size > 1;
     // 只有「完成」那一步會順手送出；開始製作那一步跟平常一樣
@@ -52,6 +119,7 @@ document.addEventListener("DOMContentLoaded", () => {
       order.status === "preparing" && isBarCounterSeat(order.table_number);
     return `
       <li data-id="${order.id}" data-status="${order.status}" data-ref="${ref}"
+          data-restart="${escapeHtml(order.andon_restart_at ?? "")}"
           data-table="${escapeHtml(order.table_number)}"
           data-placed="${escapeHtml(order.placed_at)}"
           ${order.delivered_at ? `data-ended="${escapeHtml(order.delivered_at)}"` : ""}
@@ -62,6 +130,9 @@ document.addEventListener("DOMContentLoaded", () => {
           ${mixed ? '<span class="badge badge-preparing">品項進度不一</span>' : ""}
           <span class="order-time">${formatTime(order.placed_at)}</span>
         </div>
+        ${claimBadge(order) || delayLabel(order)
+          ? `<div class="card-flags">${claimBadge(order)}${delayLabel(order)}</div>`
+          : ""}
         <div class="card-items">
           ${order.items
             .map(
@@ -79,6 +150,10 @@ document.addEventListener("DOMContentLoaded", () => {
           ${REVERT_LABEL[order.status]
             ? `<button class="btn btn-revert" data-group-revert="${order.id}"
                   title="退回上一個狀態">${REVERT_LABEL[order.status]}</button>`
+            : ""}
+          ${takeOver
+            ? `<button class="btn btn-small btn-ghost" data-take-over="${order.id}"
+                  title="把認領人換成這台裝置的人">改由我做</button>`
             : ""}
           ${NEXT_STATUS[order.status]
             ? `<button class="btn btn-small btn-primary" data-group-next="${order.id}"
@@ -100,11 +175,14 @@ document.addEventListener("DOMContentLoaded", () => {
         "#queue-preparing li[data-id]:not(.card-leaving)"
     ).forEach((li) => {
       const status = li.dataset.status;
-      const state = andonState(status, li.dataset.ref);
+      const state = andonState(status, li.dataset.ref, li.dataset.restart);
       if (!state) return; // 沒有門檻的狀態（已送達）不計時
       const { minutes, limit, overdue } = state;
 
-      li.querySelector(".elapsed").textContent = `已等 ${Math.floor(minutes)} / ${limit} 分`;
+      // 延後出酒期間暫停計時、不變紅（服務生頁設的，吧台這裡只顯示）
+      li.querySelector(".elapsed").textContent = state.paused
+        ? "延後中，暫停計時"
+        : `已等 ${Math.floor(minutes)} / ${limit} 分`;
       li.classList.toggle("overdue", overdue);
 
       const key = `${li.dataset.id}:${status}`;
@@ -138,6 +216,10 @@ document.addEventListener("DOMContentLoaded", () => {
       const items = orders.filter(
         (o) => o.status === status && o.payment_status === "paid"
       );
+      // 延後中的新訂單排到新訂單的最後面（同樣是延後中的，維持原本的先後）
+      if (status === "new") {
+        items.sort((a, b) => Number(isDelayed(a)) - Number(isDelayed(b)));
+      }
       renderQueue[status](
         items.length
           ? items.map(card).join("") // API 已依 placed_at 排序，先進先出
@@ -147,6 +229,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     updateAndon();
     updateTotalWait();
+    // 延後到點自動恢復：拿掉延後標籤、開始計時、重新排序
+    scheduleResumeRefresh(orders, refresh);
   }
 
   // ---------------- 酒譜（只讀） ----------------
@@ -206,8 +290,8 @@ document.addEventListener("DOMContentLoaded", () => {
   document.body.addEventListener("click", async (e) => {
     const btn = e.target.closest("button");
     if (!btn) return;
-    const { groupNext, nextStatus, groupRevert } = btn.dataset;
-    if (groupNext === undefined && groupRevert === undefined) return;
+    const { groupNext, nextStatus, groupRevert, takeOver } = btn.dataset;
+    if (groupNext === undefined && groupRevert === undefined && takeOver === undefined) return;
 
     // 卡片剛位移過、或按下去之後位置變了，這一次點擊就不算數
     if (!guard.allow(btn)) return;
@@ -219,20 +303,33 @@ document.addEventListener("DOMContentLoaded", () => {
       ? `${tableLabel(li.dataset.table)} ${li.dataset.summary}`
       : "";
 
+    // 開始製作與改由我做要記名字：還沒選就先跳出選名字的視窗，選完再繼續
+    let actor = myName();
+    if (nextStatus === "preparing" || takeOver !== undefined) {
+      actor = await ensureName();
+      if (!actor) return; // 按了取消
+    }
+
     try {
       await guard.lock(async () => {
-        if (groupRevert !== undefined) {
+        if (takeOver !== undefined) {
+          await apiSend("PATCH", `/orders/${takeOver}/claim`, { actor });
+          showActionToast(`${label} → 改由 ${actor} 製作`);
+        } else if (groupRevert !== undefined) {
           // 誤觸要能快速修正，所以不做二次確認
-          const after = await apiSend("PATCH", `/orders/${groupRevert}/revert`);
+          const after = await apiSend("PATCH", `/orders/${groupRevert}/revert`,
+                                      { actor: actor || null });
           showActionToast(`${label} → ${STATUS_LABELS[after.status]}`);
         } else {
-          await apiSend("PATCH", `/orders/${groupNext}/status`, { status: nextStatus });
+          await apiSend("PATCH", `/orders/${groupNext}/status`,
+                        { status: nextStatus, actor: actor || null });
           // 吧台自送：完成之後再推一步到已送達。分兩次呼叫是刻意的，
           // 狀態流程一步一步走，completed_at 與 delivered_at 都會留下。
           // 第二步萬一失敗，訂單就停在待送達，服務生頁看得到，不會遺失。
           let final = nextStatus;
           if (btn.dataset.alsoDeliver !== undefined) {
-            await apiSend("PATCH", `/orders/${groupNext}/status`, { status: "delivered" });
+            await apiSend("PATCH", `/orders/${groupNext}/status`,
+                          { status: "delivered", actor: actor || null });
             final = "delivered";
           }
           showActionToast(`${label} → ${STATUS_LABELS[final]}`);

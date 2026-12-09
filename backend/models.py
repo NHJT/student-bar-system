@@ -164,6 +164,29 @@ class Order(BaseModel):
 
 class OrderStatusUpdate(BaseModel):
     status: str  # 目標狀態：preparing / completed / delivered / cancelled
+    # 誰按的：吧台頁是那台裝置選的名字，服務生頁是「服務生」。沒帶就記「未記錄」
+    actor: Optional[str] = None
+
+
+class ActorIn(BaseModel):
+    """只帶「誰按的」的請求（退回、改由我做、提前結束延後）。"""
+
+    actor: Optional[str] = None
+
+
+class DelayIn(BaseModel):
+    """延後出酒：預計送酒給客人的時間（ISO 8601，帶時區）。"""
+
+    serve_at: str
+    actor: Optional[str] = None
+
+
+class StaffCreate(BaseModel):
+    name: str
+
+
+class StaffUpdate(BaseModel):
+    active: bool
 
 
 class OrderPaymentUpdate(BaseModel):

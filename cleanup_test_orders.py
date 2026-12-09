@@ -291,8 +291,11 @@ def purge_day(conn: Connection, day, tables: list[str]) -> dict:
     """
     from backend import purge as shared
 
+    from backend.database import table_exists
+
     deleted = shared.delete_orders(
-        conn, *_order_scope(day), {"events": "order_events" in tables}
+        conn, *_order_scope(day),
+        {"events": "order_events" in tables, "delays": table_exists(conn, "order_delays")},
     )
     for table in ("historical_orders", "daily_summary"):
         deleted[table] = conn.execute(
@@ -386,7 +389,13 @@ def purge(conn: Connection) -> dict:
     """
     from backend import purge as shared
 
-    deleted = shared.delete_orders(conn, *_order_scope(None), {"events": False})
+    from backend.database import table_exists
+
+    # 延後紀錄是新表，跟著訂單一起刪，免得留下孤兒資料
+    deleted = shared.delete_orders(
+        conn, *_order_scope(None),
+        {"events": False, "delays": table_exists(conn, "order_delays")},
+    )
     deleted["historical_orders"] = conn.execute(
         text(
             "DELETE FROM historical_orders "

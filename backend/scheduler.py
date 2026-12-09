@@ -13,8 +13,8 @@ from zoneinfo import ZoneInfo
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
-from backend import summary
-from backend.database import APP_TIMEZONE
+from backend import delays, summary
+from backend.database import APP_TIMEZONE, engine
 from backend.ws import manager
 
 logger = logging.getLogger("uvicorn.error")
@@ -39,6 +39,28 @@ async def run_daily_settlement() -> None:
         )
 
 
+def _close_expired_delays() -> list[int]:
+    with engine.connect() as conn:
+        ids = delays.close_expired(conn)
+        conn.commit()
+    return ids
+
+
+async def run_close_expired_delays() -> None:
+    """每分鐘把時間到、自動恢復的延後出酒補上「自動恢復」紀錄。
+
+    逾時計算與畫面不依賴這一步（直接看恢復時間），這裡只是讓事件紀錄完整，
+    並通知各頁重抓一次。
+    """
+    try:
+        ids = await asyncio.to_thread(_close_expired_delays)
+    except Exception:
+        logger.exception("補記延後出酒的自動恢復失敗")
+        return
+    for group_id in ids:
+        await manager.broadcast({"event": "order_updated", "group_id": group_id})
+
+
 def start() -> None:
     global _scheduler
     if _scheduler is not None:
@@ -50,6 +72,13 @@ def start() -> None:
         id="daily-settlement",
         replace_existing=True,
         misfire_grace_time=3600,  # 服務稍晚才起來也補跑
+    )
+    _scheduler.add_job(
+        run_close_expired_delays,
+        CronTrigger(minute="*"),
+        id="close-expired-delays",
+        replace_existing=True,
+        coalesce=True,
     )
     _scheduler.start()
     logger.info(

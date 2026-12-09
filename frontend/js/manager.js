@@ -171,7 +171,7 @@ document.addEventListener("DOMContentLoaded", () => {
       `<div class="stat-card ${unpaid ? "stat-warn" : ""}">未付款<br><strong>${unpaid}</strong></div>`;
 
     if (orders.length === 0) {
-      orderBody.innerHTML = '<tr><td colspan="9" class="placeholder">尚無資料</td></tr>';
+      orderBody.innerHTML = '<tr><td colspan="10" class="placeholder">尚無資料</td></tr>';
       return;
     }
     orderBody.innerHTML = [...orders]
@@ -181,7 +181,8 @@ document.addEventListener("DOMContentLoaded", () => {
         const andon = orderAndonState(o);
         return `
         <tr class="${andon?.overdue ? "row-overdue" : ""}"
-            data-status="${o.status}" data-ref="${o[ANDON_REF_FIELD[o.status]] ?? o.placed_at}">
+            data-status="${o.status}" data-ref="${o[ANDON_REF_FIELD[o.status]] ?? o.placed_at}"
+            data-restart="${escapeHtml(o.andon_restart_at ?? "")}">
           <td>${o.id}</td>
           <td>${escapeHtml(tableLabel(o.table_number))}</td>
           <td>${o.items
@@ -192,21 +193,125 @@ document.addEventListener("DOMContentLoaded", () => {
             }`)
             .join("<br>")}</td>
           <td>${o.total_quantity}</td>
-          <td>${statusBadge(o.status)}</td>
+          <td>${statusBadge(o.status)} ${claimBadge(o)} ${delayLabel(o)}</td>
           <td><span class="badge ${o.payment_status === "paid" ? "badge-paid" : "badge-unpaid"}">
             ${o.payment_status === "paid" ? "已付款" : "未付款"}</span></td>
           <td>${formatTime(o.placed_at)}</td>
           <td>${formatTime(o.completed_at) || "—"}</td>
           <td>${formatTime(o.delivered_at) || "—"}</td>
-        </tr>`;
+          <td><button class="btn btn-small btn-ghost" data-events="${o.id}"
+                      aria-expanded="${openEvents.has(o.id)}">${
+                openEvents.has(o.id) ? "收合 ▴" : "查看 ▾"}</button></td>
+        </tr>
+        ${openEvents.has(o.id)
+          ? `<tr class="events-row"><td colspan="10" data-events-for="${o.id}">
+               <span class="placeholder">載入中…</span></td></tr>`
+          : ""}`;
       })
       .join("");
+    // 重繪後，展開中的操作紀錄重新抓一次（可能剛好多了一筆）
+    openEvents.forEach((id) => loadEvents(id));
+    // 延後到點自動恢復時，把延後標籤拿掉
+    scheduleResumeRefresh(orders, refreshOrders);
   }
+
+  // ---------------- 每張單的操作紀錄 ----------------
+  const openEvents = new Set();
+
+  async function loadEvents(id) {
+    const cell = orderBody.querySelector(`[data-events-for="${id}"]`);
+    if (!cell) return;
+    try {
+      const events = await apiGet(`/orders/${id}/events`);
+      cell.innerHTML = events.length
+        ? `<table class="events-table">
+             <thead><tr><th>時間</th><th>動作</th><th>誰按的</th><th>說明</th></tr></thead>
+             <tbody>${events.map((e) => `
+               <tr>
+                 <td>${formatTime(e.created_at)}</td>
+                 <td>${escapeHtml(e.label)}${
+                   e.event_type === "revert" || e.event_type === "start" ||
+                   e.event_type === "complete" || e.event_type === "deliver"
+                     ? `<small>（${escapeHtml(STATUS_LABELS[e.from_status] ?? e.from_status)} → ${
+                         escapeHtml(STATUS_LABELS[e.to_status] ?? e.to_status)}）</small>` : ""}${
+                   e.item_id ? "<small>（單一品項）</small>" : ""}</td>
+                 <td>${escapeHtml(e.actor)}</td>
+                 <td>${escapeHtml(e.detail ?? "")}</td>
+               </tr>`).join("")}</tbody>
+           </table>`
+        : '<span class="placeholder">還沒有任何操作紀錄</span>';
+    } catch (err) {
+      cell.innerHTML = `<span class="placeholder">讀取失敗：${escapeHtml(err.message)}</span>`;
+    }
+  }
+
+  orderBody.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-events]");
+    if (!btn) return;
+    const id = Number(btn.dataset.events);
+    openEvents.has(id) ? openEvents.delete(id) : openEvents.add(id);
+    refreshOrders();
+  });
+
+  // ---------------- 工作人員名單 ----------------
+  const staffList = document.getElementById("staff-list");
+  const staffForm = document.getElementById("staff-add-form");
+
+  async function refreshStaff() {
+    const { ready, staff } = await apiGet("/staff");
+    staffForm.hidden = !ready;
+    if (!ready) {
+      staffList.innerHTML =
+        '<li class="placeholder">資料庫還沒升級，請先執行 python init_db.py。</li>';
+      return;
+    }
+    staffList.innerHTML = staff.length
+      ? staff.map((s) => `
+          <li class="group-item ${s.active ? "" : "staff-inactive"}">
+            <strong>${escapeHtml(s.name)}</strong>
+            <span class="group-members">${s.active ? "啟用中" : "已停用（不出現在吧台選單）"}</span>
+            <button class="btn btn-small btn-ghost" data-staff-toggle="${s.id}"
+                    data-active="${s.active}">${s.active ? "停用" : "重新啟用"}</button>
+            <button class="btn btn-small btn-danger" data-staff-delete="${s.id}"
+                    data-name="${escapeHtml(s.name)}">刪除</button>
+          </li>`).join("")
+      : '<li class="placeholder">還沒有任何名字</li>';
+  }
+
+  staffForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await apiSend("POST", "/staff", { name: document.getElementById("new-staff-name").value.trim() });
+      e.target.reset();
+      await refreshStaff();
+    } catch (err) {
+      alert(`新增失敗：${err.message}`);
+    }
+  });
+
+  staffList.addEventListener("click", async (e) => {
+    const btn = e.target.closest("button");
+    if (!btn) return;
+    try {
+      if (btn.dataset.staffToggle) {
+        await apiSend("PATCH", `/staff/${btn.dataset.staffToggle}`,
+                      { active: btn.dataset.active !== "true" });
+      } else if (btn.dataset.staffDelete) {
+        if (!confirm(`刪除「${btn.dataset.name}」？歷史紀錄裡的名字會保留。`)) return;
+        await apiSend("DELETE", `/staff/${btn.dataset.staffDelete}`);
+      } else {
+        return;
+      }
+      await refreshStaff();
+    } catch (err) {
+      alert(`操作失敗：${err.message}`);
+    }
+  });
 
   // 訂單會隨時間走到超時，但那不會產生任何事件，所以定期重算整列標紅
   function updateOverdueRows() {
     orderBody.querySelectorAll("tr[data-status]").forEach((tr) => {
-      const state = andonState(tr.dataset.status, tr.dataset.ref);
+      const state = andonState(tr.dataset.status, tr.dataset.ref, tr.dataset.restart);
       tr.classList.toggle("row-overdue", Boolean(state?.overdue));
     });
   }
@@ -752,6 +857,7 @@ document.addEventListener("DOMContentLoaded", () => {
     refreshOrders();
     refreshStock();
     refreshReorder();
+    refreshStaff();
     await refreshDrinks();
     await loadRecipe();
   }
@@ -768,6 +874,7 @@ document.addEventListener("DOMContentLoaded", () => {
     // 下單、取消都會動到庫存（推播 ingredient_updated），補貨建議跟著重算
     if (msg.event?.startsWith("ingredient_")) refreshReorder();
     if (msg.event?.startsWith("drink_")) refreshDrinks();
+    if (msg.event === "staff_updated") refreshStaff();
     if (msg.event === "recipe_updated" && Number(msg.drink_id) === Number(recipeSelect.value)) {
       loadRecipe();
     }

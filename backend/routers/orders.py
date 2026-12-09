@@ -10,9 +10,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from backend import inventory, substitutions
+from backend import delays, inventory, order_log, substitutions
 from backend.business_day import TODAY_SQL, business_date_sql
 from backend.database import (
+    claim_ready,
     get_db,
     row_to_dict,
     rows_to_dicts,
@@ -20,6 +21,8 @@ from backend.database import (
     table_exists,
 )
 from backend.models import (
+    ActorIn,
+    DelayIn,
     OrderCreate,
     OrderEdit,
     OrderItemIn,
@@ -132,8 +135,15 @@ def _reverts_of(db: Connection, group_ids: list[int]) -> dict[int, int]:
 def _with_items(db: Connection, groups: list[dict]) -> list[dict]:
     items = _items_of(db, [g["id"] for g in groups])
     reverts = _reverts_of(db, [g["id"] for g in groups])
+    # 延後出酒：andon_restart_at 是這一站逾時重新計時的起點（在未來＝延後中），
+    # delay 是正在延後的那一筆。前端算逾時一律用 common.js 的 orderAndonState
+    pauses = delays.delay_info(db, [g["id"] for g in groups])
     for group in groups:
         group["revert_count"] = reverts.get(group["id"], 0)
+        group.setdefault("claimed_by", None)  # 還沒跑 migration 的資料庫沒有這個欄位
+        pause = pauses.get(group["id"], {})
+        group["andon_restart_at"] = pause.get("andon_restart_at")
+        group["delay"] = pause.get("delay")
         group["items"] = items.get(group["id"], [])
         group["item_count"] = len(group["items"])
         group["total_quantity"] = sum(i["quantity"] for i in group["items"])
@@ -450,6 +460,42 @@ def _sync_group_status(db: Connection, group_id: int, current: str) -> str:
     return target
 
 
+def _after_transition(db: Connection, group_id: int, before: str, after: str,
+                      actor: Optional[str]) -> None:
+    """訂單狀態變了之後：結束延後、記下認領人（未 commit）。
+
+    - 新訂單開始製作（含直接跳到後面）：延後自動結束；進入製作中就記下認領人
+    - 待送達送出：延後自動結束
+    - 取消：延後自動結束
+    """
+    if before == after:
+        return
+    if after == "cancelled":
+        delays.end_active(db, group_id, before, "cancelled", actor)
+    elif before == "new":
+        delays.end_active(db, group_id, before, "started", actor)
+    elif before == "completed" and after == "delivered":
+        delays.end_active(db, group_id, before, "delivered", actor)
+    if before == "new" and after == "preparing" and claim_ready(db):
+        name = order_log.clean_actor(actor)
+        db.execute(
+            text("UPDATE order_groups SET claimed_by = :name, claimed_at = NOW() "
+                 "WHERE id = :id"),
+            {"name": None if name == order_log.UNKNOWN_ACTOR else name, "id": group_id},
+        )
+
+
+def _clear_claim_if_new(db: Connection, group_id: int, status: str) -> None:
+    """退回到新訂單時清掉認領人：卡片回到新訂單欄，不能還寫著某某製作中。
+    是誰按的、誰認領過，事件紀錄裡都還查得到。"""
+    if status == "new" and claim_ready(db):
+        db.execute(
+            text("UPDATE order_groups SET claimed_by = NULL, claimed_at = NULL "
+                 "WHERE id = :id"),
+            {"id": group_id},
+        )
+
+
 def _revert_target(status: str) -> str:
     """回傳可以退回的上一個狀態；不能退就直接回 409。"""
     target = REVERT_TARGET.get(status)
@@ -523,7 +569,11 @@ def _log_revert(
 
 
 @router.patch("/{group_id}/revert")
-async def revert_status(group_id: int, db: Connection = Depends(get_db)):
+async def revert_status(
+    group_id: int,
+    payload: Optional[ActorIn] = None,
+    db: Connection = Depends(get_db),
+):
     """把整張訂單退回上一個狀態（製作中→新訂單、待送達→製作中）。
 
     已送達不能退。庫存不受影響：扣料只在建立訂單時發生，
@@ -543,8 +593,10 @@ async def revert_status(group_id: int, db: Connection = Depends(get_db)):
         ),
         {"target": target, "id": group_id, "order": STAGE_ORDER},
     )
-    _log_revert(db, group_id, None, current, target, order, "bar")
-    _sync_group_status(db, group_id, current)
+    actor = order_log.clean_actor(payload.actor if payload else None)
+    _log_revert(db, group_id, None, current, target, order, actor)
+    after = _sync_group_status(db, group_id, current)
+    _clear_claim_if_new(db, group_id, after)
     db.commit()
 
     updated = _get_or_404(db, group_id)
@@ -554,7 +606,10 @@ async def revert_status(group_id: int, db: Connection = Depends(get_db)):
 
 @router.patch("/{group_id}/items/{item_id}/revert")
 async def revert_item_status(
-    group_id: int, item_id: int, db: Connection = Depends(get_db)
+    group_id: int,
+    item_id: int,
+    payload: Optional[ActorIn] = None,
+    db: Connection = Depends(get_db),
 ):
     """把單一品項退回上一個狀態；同一張訂單的其他品項不受影響。"""
     order = _get_or_404(db, group_id)
@@ -569,8 +624,10 @@ async def revert_item_status(
         text("UPDATE order_items SET status = :status WHERE id = :id"),
         {"status": target, "id": item_id},
     )
-    _log_revert(db, group_id, item_id, current, target, order, "bar")
-    _sync_group_status(db, group_id, order["status"])
+    actor = order_log.clean_actor(payload.actor if payload else None)
+    _log_revert(db, group_id, item_id, current, target, order, actor)
+    after = _sync_group_status(db, group_id, order["status"])
+    _clear_claim_if_new(db, group_id, after)
     db.commit()
 
     updated = _get_or_404(db, group_id)
@@ -612,7 +669,13 @@ async def update_status(
             ),
             {"status": target, "id": group_id, "order": STAGE_ORDER},
         )
-    _sync_group_status(db, group_id, current)
+    after = _sync_group_status(db, group_id, current)
+    # 先結束延後（紀錄上「延後結束」排在前面），再記這次的動作
+    _after_transition(db, group_id, current, after, payload.actor)
+    order_log.log_event(
+        db, group_id=group_id, event_type=order_log.STATUS_EVENT[target],
+        from_status=current, to_status=after, actor=payload.actor,
+    )
 
     # 還沒開始製作就取消 → 把配方用量退回庫存
     restored: list[int] = []
@@ -652,7 +715,12 @@ async def update_item_status(
         text("UPDATE order_items SET status = :status WHERE id = :id"),
         {"status": target, "id": item_id},
     )
-    _sync_group_status(db, group_id, order["status"])
+    after = _sync_group_status(db, group_id, order["status"])
+    _after_transition(db, group_id, order["status"], after, payload.actor)
+    order_log.log_event(
+        db, group_id=group_id, item_id=item_id, event_type=order_log.STATUS_EVENT[target],
+        from_status=current, to_status=target, actor=payload.actor,
+    )
 
     # 整張訂單都還沒開工時取消某個品項 → 退回該品項的料
     restored: list[int] = []
@@ -665,6 +733,73 @@ async def update_item_status(
     if restored:
         await inventory.broadcast_stock_events(db, manager, restored)
     return updated
+
+
+# ---------------------------------------------------------------------------
+# 認領、延後出酒、事件紀錄
+# ---------------------------------------------------------------------------
+@router.patch("/{group_id}/claim")
+async def take_over(group_id: int, payload: ActorIn, db: Connection = Depends(get_db)):
+    """改由我做：把製作中訂單的認領人換成這台裝置選的人，並記進事件紀錄。"""
+    if not claim_ready(db):
+        raise HTTPException(
+            status_code=503, detail="資料庫還沒有認領欄位，請先執行 init_db.py"
+        )
+    order = _get_or_404(db, group_id)
+    if order["status"] != "preparing":
+        raise HTTPException(status_code=409, detail="只有製作中的訂單可以改由別人做")
+    name = order_log.clean_actor(payload.actor)
+    if name == order_log.UNKNOWN_ACTOR:
+        raise HTTPException(status_code=400, detail="請先選擇你的名字")
+    db.execute(
+        text("UPDATE order_groups SET claimed_by = :name, claimed_at = NOW() WHERE id = :id"),
+        {"name": name, "id": group_id},
+    )
+    order_log.log_event(
+        db, group_id=group_id, event_type="takeover", from_status="preparing",
+        to_status="preparing", actor=name,
+        detail=f"{order['claimed_by'] or '（沒有人）'} → {name}",
+    )
+    db.commit()
+    updated = _get_or_404(db, group_id)
+    await manager.broadcast({"event": "order_updated", "order": updated})
+    return updated
+
+
+@router.post("/{group_id}/delay")
+async def delay_order(group_id: int, payload: DelayIn, db: Connection = Depends(get_db)):
+    """延後出酒（服務生頁）：選預計送酒給客人的時間，期間暫停逾時。規則見 backend/delays.py。"""
+    order = _get_or_404(db, group_id)
+    delays.start_delay(db, order, payload.serve_at, payload.actor)
+    db.commit()
+    updated = _get_or_404(db, group_id)
+    await manager.broadcast({"event": "order_updated", "order": updated})
+    return updated
+
+
+@router.post("/{group_id}/resume")
+async def resume_order(
+    group_id: int, payload: Optional[ActorIn] = None, db: Connection = Depends(get_db)
+):
+    """⏩ 繼續：提前結束延後，逾時從現在重新計時。"""
+    order = _get_or_404(db, group_id)
+    actor = payload.actor if payload else None
+    if not delays.end_active(db, group_id, order["status"], "resume", actor):
+        db.commit()  # 可能剛好自動恢復，補上的紀錄要存
+        raise HTTPException(status_code=409, detail="這張訂單目前沒有延後")
+    db.commit()
+    updated = _get_or_404(db, group_id)
+    await manager.broadcast({"event": "order_updated", "order": updated})
+    return updated
+
+
+@router.get("/{group_id}/events")
+def order_events(group_id: int, db: Connection = Depends(get_db)):
+    """一張訂單的操作紀錄（時間、動作、誰按的），後台訂單總覽用。"""
+    _get_or_404(db, group_id)
+    if delays.close_expired(db, group_id):  # 已經自動恢復的先補上紀錄
+        db.commit()
+    return order_log.list_events(db, group_id)
 
 
 @router.patch("/{group_id}/payment")

@@ -5,6 +5,9 @@
 // 訂單在進入「製作中」之前可以修改品項或取消，
 // 每次修改後端會把 edit_count +1，作為輸入錯誤率的量測依據
 
+// 服務生頁沒有選名字，事件紀錄一律記成「服務生」
+const WAITER = "服務生";
+
 // 待送達的下一步只有「已送達」一種
 const DELIVER_NEXT = "delivered";
 const DELIVER_LABEL = "已送出 🚚";
@@ -385,6 +388,121 @@ document.addEventListener("DOMContentLoaded", () => {
     submitBtn.disabled = cart.length === 0;
   });
 
+  // ---------------- 延後出酒 ----------------
+  // 新訂單和待送達可以延後：選「預計送酒給客人的時間」，期間暫停逾時計時。
+  // 新訂單會在預計時間前 20 分鐘恢復（所以只能選 20 分鐘以後），待送達時間到就恢復。
+  // 規則以後端為準（backend/delays.py），這裡只是先擋掉明顯不行的選擇。
+  function delayButton(order) {
+    if (isDelayed(order)) {
+      return `<button class="btn btn-small btn-resume" data-resume="${order.id}"
+                      title="提前結束延後，從現在開始計時">⏩ 繼續</button>`;
+    }
+    return `<button class="btn btn-small btn-ghost" data-delay="${order.id}"
+                    data-delay-status="${order.status}" title="客人暫時離開或還沒喝完，延後出酒">延後</button>`;
+  }
+
+  const delayDialog = document.getElementById("delay-dialog");
+  const delayTime = document.getElementById("delay-time");
+  const delayHint = document.getElementById("delay-hint");
+  const delayPreview = document.getElementById("delay-preview");
+  const delayError = document.getElementById("delay-error");
+  const delayConfirm = document.getElementById("delay-confirm");
+  let delayTarget = null; // { id, status }
+
+  const pad = (n) => String(n).padStart(2, "0");
+  const hhmm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  // 這個營業日在凌晨 5 點結束
+  function businessDayEnd() {
+    const now = new Date();
+    const end = new Date(now);
+    end.setHours(5, 0, 0, 0);
+    if (now.getHours() >= 5) end.setDate(end.getDate() + 1);
+    return end;
+  }
+  // 時間選單只有時:分；比現在早的就當成過了午夜的那一天
+  function pickedTime() {
+    if (!delayTime.value) return null;
+    const [h, m] = delayTime.value.split(":").map(Number);
+    const t = new Date();
+    t.setHours(h, m, 0, 0);
+    if (t <= new Date()) t.setDate(t.getDate() + 1);
+    return t;
+  }
+  function checkDelay() {
+    const t = pickedTime();
+    const now = Date.now();
+    let problem = "";
+    if (!t) problem = "請選一個時間";
+    else if (t > businessDayEnd()) problem = "不能超過這個營業日（凌晨 5 點換日）";
+    else if (delayTarget.status === "new" && t.getTime() < now + 20 * 60000 - 30000) {
+      problem = "新訂單只能選 20 分鐘以後的時間";
+    }
+    delayConfirm.disabled = Boolean(problem);
+    delayError.textContent = t ? problem : "";
+    if (t && !problem) {
+      const resume = delayTarget.status === "new" ? new Date(t.getTime() - 20 * 60000) : t;
+      delayPreview.textContent = resume.getTime() <= now + 60000
+        ? `預計 ${hhmm(t)} 送酒，逾時從現在重新計時。`
+        : `預計 ${hhmm(t)} 送酒，${hhmm(resume)} 恢復計時。`;
+    } else {
+      delayPreview.textContent = "";
+    }
+  }
+  function openDelay(id, status, label) {
+    delayTarget = { id, status };
+    document.getElementById("delay-order").textContent = label;
+    delayHint.textContent = status === "new"
+      ? "新訂單會在預計送酒前 20 分鐘恢復計時，所以只能選 20 分鐘以後。"
+      : "待送達會在預計送酒時間到時恢復計時。";
+    delayTime.value = "";
+    checkDelay();
+    delayDialog.showModal();
+  }
+  document.getElementById("delay-quick").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-plus]");
+    if (!b) return;
+    // 無條件進位到下一分鐘，「+20」才一定滿 20 分鐘
+    const t = new Date(Date.now() + Number(b.dataset.plus) * 60000 + 59999);
+    delayTime.value = hhmm(t);
+    checkDelay();
+  });
+  delayTime.addEventListener("input", checkDelay);
+  document.getElementById("delay-cancel").addEventListener("click", () => delayDialog.close());
+  document.getElementById("delay-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    checkDelay();
+    if (delayConfirm.disabled) return;
+    delayConfirm.disabled = true;
+    try {
+      await apiSend("POST", `/orders/${delayTarget.id}/delay`,
+                    { serve_at: pickedTime().toISOString(), actor: WAITER });
+      delayDialog.close();
+      await refreshOrders();
+    } catch (err) {
+      delayError.textContent = `沒有延後：${err.message}`;
+      delayConfirm.disabled = false;
+    }
+  });
+
+  // 延後／繼續兩顆按鈕在待送達卡片與本場訂單都有，統一在這裡處理
+  document.body.addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-delay], button[data-resume]");
+    if (!btn || !guard.allow(btn)) return;
+    if (btn.dataset.delay) {
+      openDelay(btn.dataset.delay, btn.dataset.delayStatus, cardLabel(btn));
+      return;
+    }
+    try {
+      await guard.lock(async () => {
+        await apiSend("POST", `/orders/${btn.dataset.resume}/resume`, { actor: WAITER });
+        await refreshOrders();
+      });
+    } catch (err) {
+      alert(`操作失敗：${err.message}`);
+      await refreshOrders();
+    }
+  });
+
   // ---------------- 待送達佇列 ----------------
   // 卡片與操作方式沿用原本吧台頁的待送達欄位：整張切換，或展開逐項切換。
   // 狀態切換打的是同一組既有 API，後端邏輯（含寫入 delivered_at）完全沒變。
@@ -396,6 +514,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const barHint = barDeliveryHint(order.table_number);
     return `
       <li data-id="${order.id}" data-status="${order.status}" data-ref="${ref}"
+          data-restart="${escapeHtml(order.andon_restart_at ?? "")}"
           data-table="${escapeHtml(order.table_number)}"
           data-placed="${escapeHtml(order.placed_at)}"
           data-summary="${escapeHtml(order.summary)}">
@@ -412,6 +531,9 @@ document.addEventListener("DOMContentLoaded", () => {
             : ""}
           <span class="order-time">${formatTime(order.placed_at)}</span>
         </div>
+        ${claimBadge(order) || delayLabel(order)
+          ? `<div class="card-flags">${claimBadge(order)}${delayLabel(order)}</div>`
+          : ""}
         <div class="card-items">
           ${order.items
             .map(
@@ -428,6 +550,7 @@ document.addEventListener("DOMContentLoaded", () => {
           <span class="total-wait"></span>
           <button class="btn btn-revert" data-group-revert="${order.id}"
                   title="退回上一個狀態">${REVERT_LABEL}</button>
+          ${delayButton(order)}
           <button class="btn btn-small btn-primary" data-group-next="${order.id}"
                   data-next-status="${DELIVER_NEXT}">${DELIVER_LABEL}</button>
         </div>
@@ -537,7 +660,7 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       await guard.lock(async () => {
         // 誤觸要能快速修正，所以不做二次確認
-        await apiSend("PATCH", `/orders/${groupRevert}/revert`);
+        await apiSend("PATCH", `/orders/${groupRevert}/revert`, { actor: WAITER });
         await refreshOrders();
       });
     } catch (err) {
@@ -551,10 +674,12 @@ document.addEventListener("DOMContentLoaded", () => {
   function updateAndon() {
     // 灰卡只是殘影，不計時也不變紅
     deliverList.querySelectorAll("li[data-id]:not(.card-leaving)").forEach((li) => {
-      const state = andonState(li.dataset.status, li.dataset.ref);
+      const state = andonState(li.dataset.status, li.dataset.ref, li.dataset.restart);
       if (!state) return;
       const { minutes, limit, overdue } = state;
-      li.querySelector(".elapsed").textContent = `已等 ${Math.floor(minutes)} / ${limit} 分`;
+      li.querySelector(".elapsed").textContent = state.paused
+        ? "延後中，暫停計時"
+        : `已等 ${Math.floor(minutes)} / ${limit} 分`;
       li.classList.toggle("overdue", overdue);
     });
   }
@@ -580,9 +705,10 @@ document.addEventListener("DOMContentLoaded", () => {
       await guard.lock(async () => {
         if (groupRevert !== undefined) {
           // 誤觸要能快速修正，所以不做二次確認
-          await apiSend("PATCH", `/orders/${groupRevert}/revert`);
+          await apiSend("PATCH", `/orders/${groupRevert}/revert`, { actor: WAITER });
         } else {
-          await apiSend("PATCH", `/orders/${groupNext}/status`, { status: nextStatus });
+          await apiSend("PATCH", `/orders/${groupNext}/status`,
+                        { status: nextStatus, actor: WAITER });
         }
         await refreshOrders();
       });
@@ -683,12 +809,15 @@ document.addEventListener("DOMContentLoaded", () => {
             ${o.payment_status === "paid" ? "已付款" : "未付款"}
           </span>
           ${o.edit_count > 0 ? `<span class="badge badge-edited">已改 ${o.edit_count} 次</span>` : ""}
+          ${claimBadge(o)}
+          ${o.status === "new" ? delayLabel(o) : ""}
           <span class="order-time">${formatTime(o.placed_at)}</span>
           <span class="total-wait"></span>
           ${totalLabel(o)}
           ${o.payment_status === "unpaid"
             ? `<button class="btn btn-small btn-primary" data-pay="${o.id}">標記付款</button>`
             : ""}
+          ${o.status === "new" ? delayButton(o) : ""}
           ${canEditTable
             ? `<button class="btn btn-small btn-ghost" data-edit="${o.id}">${
                 editable ? "修改" : "改桌號"
@@ -800,6 +929,8 @@ document.addEventListener("DOMContentLoaded", () => {
     // 營業日的切點（凌晨 5 點）由後端算，前端不碰瀏覽器時間——
     // 裝置時鐘跑掉也不會看到錯的清單。
     const orders = await apiGet("/orders?business_day=true");
+    // 延後到點自動恢復時重畫（標籤拿掉、開始計時、按鈕換回「延後」）
+    scheduleResumeRefresh(orders, refreshOrders);
     // 待送達永遠要更新：服務生在改單時，吧台可能正好完成了另一張
     renderDeliver(orders);
     renderDone(orders);
@@ -943,7 +1074,8 @@ document.addEventListener("DOMContentLoaded", () => {
       } else if (cancel) {
         if (!confirm(`確定要取消訂單 #${cancel}（${label}）？食材會退回庫存。`)) return;
         await guard.lock(async () => {
-          await apiSend("PATCH", `/orders/${cancel}/status`, { status: "cancelled" });
+          await apiSend("PATCH", `/orders/${cancel}/status`,
+                        { status: "cancelled", actor: WAITER });
           await refreshOrders();
         });
       } else if (finish !== undefined) {
@@ -953,7 +1085,7 @@ document.addEventListener("DOMContentLoaded", () => {
         await guard.lock(async () => {
           const path = STAGE_ORDER.slice(STAGE_ORDER.indexOf(from) + 1);
           for (const next of path) {
-            await apiSend("PATCH", `/orders/${finish}/status`, { status: next });
+            await apiSend("PATCH", `/orders/${finish}/status`, { status: next, actor: WAITER });
           }
           await refreshOrders();
         });

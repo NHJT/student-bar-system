@@ -33,6 +33,14 @@
   --note-text: #8a4a00;
   --swap-bg: #e8f0ff;     /* 換酒：卡片上的換酒列、換過的下拉框 */
   --swap-text: #1d3f8f;
+  /* 延後出酒：黃底深字標籤、綠底白字「繼續」鈕（兩種底色下都用同一組，夠亮夠深） */
+  --delay-bg: #ffd54a;
+  --delay-text: #3a2a00;
+  --resume-bg: #1e7a3c;
+  --resume-text: #ffffff;
+  /* 認領的調酒師 */
+  --claim-bg: #efe9ff;
+  --claim-text: #3d2391;
 
   /* 徽章底色 */
   --badge-blue: #e7efff;
@@ -79,6 +87,12 @@
   --note-text: #ffd79e;
   --swap-bg: #1d2a48;
   --swap-text: #cfe0ff;
+  --delay-bg: #f5c542;
+  --delay-text: #2b1f00;
+  --resume-bg: #1e7a3c;   /* 白字對比 5.4:1；再亮一點就不到 4.5:1 */
+  --resume-text: #ffffff;
+  --claim-bg: #2e2650;
+  --claim-text: #ddd3ff;
 
   --badge-blue: #1d2a48;
   --badge-green: #163325;
@@ -585,6 +599,63 @@ form input, form select,
   line-height: 1.45;
   word-break: break-word;
 }
+
+/* ---------- 認領的調酒師、延後出酒 ---------- */
+.card-flags { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .4rem; }
+.badge-claim {
+  background: var(--claim-bg); color: var(--claim-text);
+  font-weight: 700; font-size: .85rem;
+}
+.badge-delay {
+  background: var(--delay-bg); color: var(--delay-text);
+  font-weight: 700; font-size: .85rem;
+}
+.btn.btn-resume {
+  background: var(--resume-bg); color: var(--resume-text); border: 1px solid var(--resume-bg);
+  font-weight: 700;
+}
+.btn.btn-resume:hover { filter: brightness(1.08); }
+/* 吧台頁上方的「目前：○○（更換）」 */
+.staff-current { font-size: .85rem; color: var(--muted); white-space: nowrap; }
+.staff-current strong { color: var(--text); }
+.staff-current strong.staff-unset { color: var(--danger); }
+.btn-link {
+  background: none; border: none; padding: 0; cursor: pointer;
+  color: var(--primary); font: inherit;
+}
+.staff-inactive strong { color: var(--muted); text-decoration: line-through; }
+/* 選名字、延後的視窗（樣式和刪除營業日的視窗一致） */
+.staff-dialog, .delay-dialog {
+  width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 32px);
+  margin: auto; padding: 1.25rem; overflow: auto;
+  background: var(--panel); color: var(--text);
+  border: 1px solid var(--border); border-radius: 12px;
+}
+.staff-dialog::backdrop, .delay-dialog::backdrop { background: rgba(0, 0, 0, .5); }
+.staff-dialog h2, .delay-dialog h2 { font-size: 1.1rem; margin-bottom: .5rem; }
+.staff-dialog-hint, .delay-hint, .delay-order { font-size: .85rem; color: var(--muted); line-height: 1.5; }
+.delay-order { color: var(--text); font-weight: 600; }
+.staff-options { display: grid; grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr)); gap: .5rem; margin: .9rem 0; }
+.staff-option {
+  background: var(--tint-blue); color: var(--text); border: 1px solid var(--border);
+  padding: .7rem .5rem; font-size: 1rem;
+}
+.staff-option:hover { border-color: var(--primary); }
+.staff-dialog-actions, .delay-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: .75rem; }
+.delay-quick { display: flex; gap: .5rem; margin: .8rem 0; flex-wrap: wrap; }
+.delay-time-label { display: block; font-size: .88rem; margin: 0; }
+.delay-time-label input {
+  display: block; width: 100%; margin-top: .35rem; height: 2.6rem; padding: 0 .55rem;
+  border: 1px solid var(--border); border-radius: 8px; font-size: 1.05rem;
+  color: var(--text); background: var(--panel);
+}
+.delay-preview { font-size: .9rem; margin-top: .6rem; min-height: 1.2em; }
+.delay-error { color: var(--danger); font-size: .88rem; margin-top: .3rem; min-height: 1em; }
+/* 後台訂單總覽展開的操作紀錄 */
+.events-row td { background: var(--tint-subtle); }
+.events-table { width: 100%; border-collapse: collapse; font-size: .82rem; }
+.events-table th, .events-table td { padding: .3rem .45rem; text-align: left; border-bottom: 1px solid var(--border); }
+.events-table small { color: var(--muted); margin-left: .25rem; }
 
 /* 這幾個元素自己設了 display，瀏覽器預設的 [hidden] 會被蓋掉，要明講 */
 .swap-box[hidden], .swap-picker[hidden], .add-form[hidden],

@@ -5,7 +5,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from backend.business_day import TODAY_SQL, business_date_sql
-from backend.database import get_db, rows_to_dicts
+from backend.database import delays_ready, get_db, rows_to_dicts
+from backend.delays import andon_ref_sql
 from backend.revenue import day_revenue
 
 router = APIRouter(prefix="/api/stats", tags=["stats"])
@@ -21,15 +22,6 @@ ANDON_THRESHOLDS = {
 _TODAY = f"{business_date_sql('placed_at')} = {TODAY_SQL}"
 _TODAY_G = f"{business_date_sql('g.placed_at')} = {TODAY_SQL}"  # 有 JOIN 時用
 
-# 各狀態的 Andon 計時基準（與吧台頁相同：算「在目前這一站停留多久」）
-_REF_TS = """
-    CASE status
-        WHEN 'new' THEN placed_at
-        WHEN 'preparing' THEN started_at
-        WHEN 'completed' THEN completed_at
-    END
-"""
-
 # 各狀態套用自己的門檻
 _ANDON_LIMIT = """
     CASE status
@@ -39,8 +31,12 @@ _ANDON_LIMIT = """
     END
 """
 
-# 在目前狀態已停留幾分鐘
-_MINUTES_STUCK = f"(EXTRACT(EPOCH FROM (NOW() - ({_REF_TS}))) / 60)::double precision"
+def _minutes_stuck(db: Connection) -> str:
+    """在目前狀態已停留幾分鐘（與吧台頁相同：算「在目前這一站停留多久」），
+    扣掉延後出酒：計時起點取這一站最後一次延後的恢復時間
+    （見 backend/delays.py）。延後中的單恢復時間在未來，分鐘數是負的，不會超時。"""
+    ref = andon_ref_sql("g", delays_ready(db))
+    return f"(EXTRACT(EPOCH FROM (NOW() - ({ref}))) / 60)::double precision"
 
 
 @router.get("")
@@ -101,7 +97,8 @@ def get_stats(db: Connection = Depends(get_db)):
         )
     )
 
-    # 超時訂單：在目前狀態停留超過「該狀態門檻」的進行中訂單
+    # 超時訂單：在目前狀態停留超過「該狀態門檻」的進行中訂單（扣掉延後出酒）
+    stuck = _minutes_stuck(db)
     overdue = rows_to_dicts(
         db.execute(
             text(
@@ -113,12 +110,12 @@ def get_stats(db: Connection = Depends(get_db)):
                                           ORDER BY i.id)
                         FROM order_items i JOIN drinks d ON d.id = i.drink_id
                         WHERE i.group_id = g.id) AS drink_name,
-                       ROUND(({_MINUTES_STUCK})::numeric)::double precision
+                       ROUND(({stuck})::numeric)::double precision
                            AS minutes_stuck,
                        {_ANDON_LIMIT} AS threshold_minutes
                 FROM order_groups g
                 WHERE g.status IN ('new', 'preparing', 'completed')
-                  AND ({_MINUTES_STUCK}) >= ({_ANDON_LIMIT})
+                  AND ({stuck}) >= ({_ANDON_LIMIT})
                 ORDER BY minutes_stuck DESC
                 """
             ),

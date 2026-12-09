@@ -2,7 +2,8 @@
 
 刪除範圍是一個營業日（凌晨 5 點換日，backend/business_day.py）的全部資料：
 
-    order_groups / order_items / order_events      那天的訂單
+    order_groups / order_items / order_events      那天的訂單與事件紀錄
+    order_delays                                   那些訂單的延後出酒紀錄
     order_item_substitutions                       那些訂單的換酒紀錄
     stock_movements                                那些訂單的庫存異動紀錄
     historical_orders / daily_summary              那天的結算紀錄

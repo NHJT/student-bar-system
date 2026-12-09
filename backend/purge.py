@@ -68,6 +68,7 @@ def survey(conn: Connection, group_where: str, params: dict) -> dict:
         "ledger": table_exists(conn, "stock_movements"),
         "subs": table_exists(conn, "order_item_substitutions"),
         "events": table_exists(conn, "order_events"),
+        "delays": table_exists(conn, "order_delays"),
         "restock": [],
         "counts": {},
     }
@@ -144,7 +145,7 @@ def restock_and_unlink(conn: Connection, group_where: str, params: dict, info: d
 
 
 def delete_orders(conn: Connection, group_where: str, params: dict, info: dict) -> dict:
-    """刪訂單本身：品項、退回紀錄、訂單。要在 restock_and_unlink 之後呼叫。
+    """刪訂單本身：品項、事件紀錄、延後紀錄、訂單。要在 restock_and_unlink 之後呼叫。
 
     order_items 設了 ON DELETE CASCADE、order_events 沒設外鍵，兩張都明確先刪，
     一來不依賴 cascade，二來 rowcount 才報得出各表刪了幾筆。
@@ -158,6 +159,10 @@ def delete_orders(conn: Connection, group_where: str, params: dict, info: dict) 
     if info["events"]:
         deleted["order_events"] = conn.execute(
             text(f"DELETE FROM order_events WHERE group_id IN ({groups})"), params
+        ).rowcount
+    if info.get("delays"):
+        deleted["order_delays"] = conn.execute(
+            text(f"DELETE FROM order_delays WHERE group_id IN ({groups})"), params
         ).rowcount
     deleted["order_groups"] = conn.execute(
         text(f"DELETE FROM order_groups WHERE {group_where}"), params

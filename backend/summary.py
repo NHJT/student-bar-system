@@ -13,7 +13,13 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from backend.business_day import TODAY_SQL, business_date_sql
-from backend.database import _column_exists, engine, rows_to_dicts, substitutions_ready
+from backend.database import (
+    _column_exists,
+    delays_ready,
+    engine,
+    rows_to_dicts,
+    substitutions_ready,
+)
 from backend.revenue import day_revenue
 from backend.routers.stats import ANDON_THRESHOLDS
 
@@ -29,8 +35,7 @@ _BD_G = business_date_sql("g.placed_at")
 
 # 當日各項數字。Andon 門檻是「每一站」各自的停留時間，
 # 只有兩端時間戳都存在才算得出來，所以沒做完的那一站不列入超時統計。
-_DAY_NUMBERS = text(
-    """
+_DAY_NUMBERS_SQL = """
     SELECT
         COUNT(*)::int AS total_orders,
         COALESCE(SUM((SELECT COALESCE(SUM(i.quantity), 0) FROM order_items i
@@ -47,12 +52,12 @@ _DAY_NUMBERS = text(
         COUNT(*) FILTER (
             WHERE status <> 'cancelled' AND (
                 (started_at IS NOT NULL
-                 AND EXTRACT(EPOCH FROM (started_at - placed_at)) / 60 >= :t_new)
+                 AND EXTRACT(EPOCH FROM (started_at - {new_start})) / 60 >= :t_new)
                 OR (started_at IS NOT NULL AND completed_at IS NOT NULL
                     AND EXTRACT(EPOCH FROM (completed_at - started_at)) / 60
                         >= :t_preparing)
                 OR (completed_at IS NOT NULL AND delivered_at IS NOT NULL
-                    AND EXTRACT(EPOCH FROM (delivered_at - completed_at)) / 60
+                    AND EXTRACT(EPOCH FROM (delivered_at - {completed_start})) / 60
                         >= :t_completed)
             )
         )::int AS overdue_orders,
@@ -62,8 +67,35 @@ _DAY_NUMBERS = text(
         )::int AS unpaid_orders
     FROM order_groups g
     WHERE {bd} = :business_date
-    """.replace("{bd}", _BD)
-)
+"""
+
+
+def _stage_start(stage: str, start: str, end: str) -> str:
+    """扣掉延後出酒之後，這一站的逾時起點：原本進站的時間，和這一站最後一次
+    延後的恢復時間，取比較晚的。延後期間與延後前等的時間都不算（從恢復重新計時）。"""
+    return (
+        f"GREATEST(g.{start}, (SELECT MAX(COALESCE(d.ended_at, d.resume_at)) "
+        f"FROM order_delays d WHERE d.group_id = g.id AND d.stage = '{stage}' "
+        f"AND d.delayed_at >= g.{start} AND d.delayed_at <= g.{end}))"
+    )
+
+
+def _day_numbers_sql(with_delays: bool):
+    new_start = _stage_start("new", "placed_at", "started_at") if with_delays else "placed_at"
+    completed_start = (
+        _stage_start("completed", "completed_at", "delivered_at")
+        if with_delays else "completed_at"
+    )
+    return text(
+        _DAY_NUMBERS_SQL.replace("{bd}", _BD)
+        .replace("{new_start}", new_start)
+        .replace("{completed_start}", completed_start)
+    )
+
+
+# 超時訂單數扣掉延後出酒；還沒跑 migration（沒有 order_delays 表）時照舊
+_DAY_NUMBERS = _day_numbers_sql(with_delays=False)
+_DAY_NUMBERS_WITH_DELAYS = _day_numbers_sql(with_delays=True)
 
 _DAY_TOP_DRINKS = text(
     """
@@ -194,7 +226,8 @@ def settle_day(conn: Connection, business_date: date) -> dict | None:
         "t_preparing": ANDON_THRESHOLDS["preparing"],
         "t_completed": ANDON_THRESHOLDS["completed"],
     }
-    numbers = conn.execute(_DAY_NUMBERS, params).fetchone()
+    day_sql = _DAY_NUMBERS_WITH_DELAYS if delays_ready(conn) else _DAY_NUMBERS
+    numbers = conn.execute(day_sql, params).fetchone()
     if not numbers.total_orders:
         return None  # 今日沒有實際訂單，不儲存
 

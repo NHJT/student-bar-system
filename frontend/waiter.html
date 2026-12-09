@@ -99,6 +99,29 @@
     </div>
   </main>
 
+  <!-- 延後出酒：選預計送酒給客人的時間（waiter.js） -->
+  <dialog id="delay-dialog" class="delay-dialog" aria-labelledby="delay-title">
+    <form id="delay-form" method="dialog">
+      <h2 id="delay-title">延後出酒</h2>
+      <p id="delay-order" class="delay-order"></p>
+      <p id="delay-hint" class="delay-hint"></p>
+      <div id="delay-quick" class="delay-quick">
+        <button type="button" class="btn btn-small btn-ghost" data-plus="20">+20 分</button>
+        <button type="button" class="btn btn-small btn-ghost" data-plus="30">+30 分</button>
+        <button type="button" class="btn btn-small btn-ghost" data-plus="45">+45 分</button>
+      </div>
+      <label class="delay-time-label">預計送酒給客人的時間
+        <input type="time" id="delay-time" step="60">
+      </label>
+      <p id="delay-preview" class="delay-preview"></p>
+      <p id="delay-error" class="delay-error" role="alert"></p>
+      <div class="delay-actions">
+        <button type="button" id="delay-cancel" class="btn btn-small btn-ghost">取消</button>
+        <button type="submit" id="delay-confirm" class="btn btn-small btn-primary" disabled>確定延後</button>
+      </div>
+    </form>
+  </dialog>
+
   <script src="/js/common.js"></script>
   <script src="/js/waiter.js"></script>
 </body>

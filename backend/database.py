@@ -153,6 +153,11 @@ _MIGRATIONS = [
     ("daily_summary", "revenue", "INTEGER"),
     # 補貨計算的參數（backend/reorder.py），全部可以留空，空的用程式裡的預設值
     *[("ingredients", col, typ) for col, typ in REORDER_COLUMNS],
+    # 認領的調酒師（名字快照）與認領時間；既有訂單一律 NULL
+    ("order_groups", "claimed_by", "TEXT"),
+    ("order_groups", "claimed_at", "TIMESTAMPTZ"),
+    # 事件紀錄的補充說明（延後多久、由誰改由誰做）；既有紀錄一律 NULL
+    ("order_events", "detail", "TEXT"),
 ]
 
 
@@ -203,6 +208,19 @@ def substitutions_ready(conn: Connection) -> bool:
         and table_exists(conn, "order_item_substitutions")
         and _column_exists(conn, "ingredients", "substitute_group_id")
     )
+
+
+def claim_ready(conn) -> bool:
+    """有沒有認領與工作人員名單的欄位／表（還沒跑 init_db.py 的資料庫沒有）。"""
+    return (
+        table_exists(conn, "staff")
+        and _column_exists(conn, "order_groups", "claimed_by")
+        and _column_exists(conn, "order_events", "detail")
+    )
+
+
+def delays_ready(conn) -> bool:
+    return table_exists(conn, "order_delays")
 
 
 def reorder_ready(conn) -> bool:
@@ -271,6 +289,10 @@ def pending_migrations() -> list[str]:
                 conn, "business_day_deletions"
             ):
                 notes.append("還沒有 business_day_deletions 表，後台無法刪除營業日")
+            if table_exists(conn, "order_groups") and not claim_ready(conn):
+                notes.append("還沒有工作人員名單與認領欄位，吧台頁無法記錄是誰做的")
+            if table_exists(conn, "order_groups") and not delays_ready(conn):
+                notes.append("還沒有 order_delays 表，服務生頁無法延後出酒")
             if table_exists(conn, "ingredients") and not reorder_ready(conn):
                 notes.append("ingredients 還沒有補貨參數欄位，補貨建議不會顯示")
     except Exception:  # 連不上資料庫時交給呼叫端既有的錯誤處理

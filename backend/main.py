@@ -24,6 +24,7 @@ from backend.routers import (
     orders,
     recipes,
     reorder,
+    staff,
     stats,
     substitutes,
 )
@@ -89,6 +90,7 @@ app.include_router(recipes.router)
 app.include_router(stats.router)
 app.include_router(substitutes.router)
 app.include_router(reorder.router)
+app.include_router(staff.router)
 app.include_router(history.router)
 
 

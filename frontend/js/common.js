@@ -109,20 +109,67 @@ const ANDON_REF_FIELD = {
   completed: "completed_at",
 };
 
-// 算出在目前狀態停留幾分鐘、是否超時；不列入計時的狀態（已送達／已取消）回 null
-function andonState(status, refTimestamp) {
+// 算出在目前狀態停留幾分鐘、是否超時；不列入計時的狀態（已送達／已取消）回 null。
+//
+// restartAt 是延後出酒的恢復時間（後端的 andon_restart_at）：
+//   - 還在未來：延後中，暫停計時，回 { paused: true }，不會超時
+//   - 已經過了：從恢復的那一刻重新計時（延後期間、延後前等的時間都不算）
+function andonState(status, refTimestamp, restartAt) {
   const limit = ANDON_THRESHOLDS[status];
   if (limit == null || !refTimestamp) return null;
-  const ref = new Date(refTimestamp.replace(" ", "T")).getTime();
+  let ref = new Date(refTimestamp.replace(" ", "T")).getTime();
+  if (restartAt) {
+    const restart = new Date(restartAt).getTime();
+    if (restart > Date.now()) return { minutes: 0, limit, overdue: false, paused: true };
+    ref = Math.max(ref, restart);
+  }
   const minutes = Math.max(0, (Date.now() - ref) / 60000);
-  return { minutes, limit, overdue: minutes >= limit };
+  return { minutes, limit, overdue: minutes >= limit, paused: false };
 }
 
 // 同上，但直接吃一筆訂單物件
 function orderAndonState(order) {
   const field = ANDON_REF_FIELD[order.status];
   if (!field) return null;
-  return andonState(order.status, order[field] ?? order.placed_at);
+  return andonState(order.status, order[field] ?? order.placed_at, order.andon_restart_at);
+}
+
+// ---------------------------------------------------------------------------
+// 延後出酒與認領的調酒師：吧台、服務生、後台三頁共用的顯示
+// ---------------------------------------------------------------------------
+
+// 正在延後中嗎（恢復時間還沒到）
+function isDelayed(order) {
+  return Boolean(order.delay && new Date(order.delay.resume_at).getTime() > Date.now());
+}
+
+// 「⏸ 延後至 21:30 出酒」標籤；沒在延後就是空字串
+function delayLabel(order) {
+  if (!isDelayed(order)) return "";
+  return `<span class="badge badge-delay" title="延後期間暫停逾時計時">⏸ 延後至 ${
+    formatTime(order.delay.serve_at)} 出酒</span>`;
+}
+
+// 「👤 ○○ 製作中」：製作中的單寫誰在做；做完的寫是誰做的
+function claimBadge(order) {
+  if (!order.claimed_by) return "";
+  const name = escapeHtml(order.claimed_by);
+  return order.status === "preparing"
+    ? `<span class="badge badge-claim">👤 ${name} 製作中</span>`
+    : `<span class="badge badge-claim">👤 ${name}</span>`;
+}
+
+// 延後到點自動恢復時要重畫畫面（標籤拿掉、計時開始、吧台重新排序）。
+// 在最早的恢復時間排一次重畫；每次重抓資料都重新排，不會累積多個計時器。
+const _resumeTimers = new WeakMap();
+function scheduleResumeRefresh(orders, refresh, key = refresh) {
+  clearTimeout(_resumeTimers.get(key));
+  const next = Math.min(
+    ...orders.filter(isDelayed).map((o) => new Date(o.delay.resume_at).getTime())
+  );
+  if (!Number.isFinite(next)) return;
+  // 多等 1 秒，避免剛好在恢復那一刻之前重畫
+  _resumeTimers.set(key, setTimeout(() => guardedRefresh(refresh), next - Date.now() + 1000));
 }
 
 // 超時只用畫面提醒（卡片變紅、計時字樣、吧台頁的小提示卡），不發出任何聲音。

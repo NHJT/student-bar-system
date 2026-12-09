@@ -30,10 +30,10 @@
         <table class="order-table">
           <thead>
             <tr><th>#</th><th>桌號</th><th>飲料</th><th>數量</th><th>狀態</th><th>付款</th>
-                <th>下單時間</th><th>完成時間</th><th>送達時間</th></tr>
+                <th>下單時間</th><th>完成時間</th><th>送達時間</th><th>操作紀錄</th></tr>
           </thead>
           <tbody id="order-table-body">
-            <tr><td colspan="9" class="placeholder">尚無資料</td></tr>
+            <tr><td colspan="10" class="placeholder">尚無資料</td></tr>
           </tbody>
         </table>
       </div>
@@ -125,6 +125,22 @@
         目前庫存 ≤ 補貨點就標「建議補貨」。建議一次買幾瓶 = 經濟訂購量（EOQ）無條件進位、至少 1 瓶。
         參數在上方「原料管理」按「編輯」設定。無限制供應的原料不扣庫存，不列在這裡。
       </p>
+    </section>
+  </main>
+
+  <!-- 工作人員名單：吧台頁「目前：○○」的選單來源 -->
+  <main class="layout-one-col">
+    <section class="panel" id="staff-panel">
+      <h2>工作人員名單</h2>
+      <p class="group-hint">
+        吧台頁按「開始製作」時，會記下那台裝置選的名字，卡片上顯示「👤 ○○ 製作中」。
+        停用的人不會出現在選單裡；停用或刪除都不影響歷史紀錄裡的名字。
+      </p>
+      <ul id="staff-list" class="group-list"><li class="placeholder">載入中…</li></ul>
+      <form id="staff-add-form" class="add-form">
+        <input type="text" id="new-staff-name" placeholder="名字（例：小明）" maxlength="40" required>
+        <button type="submit" class="btn btn-small btn-primary">新增</button>
+      </form>
     </section>
   </main>
 

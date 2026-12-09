@@ -69,7 +69,10 @@ CREATE TABLE IF NOT EXISTS order_groups (
     placed_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     started_at      TIMESTAMPTZ,  -- 所有品項都開始製作
     completed_at    TIMESTAMPTZ,  -- 所有品項都製作完成
-    delivered_at    TIMESTAMPTZ   -- 整張訂單送達桌邊
+    delivered_at    TIMESTAMPTZ,  -- 整張訂單送達桌邊
+    -- 認領這張單的調酒師（按「開始製作」或「改由我做」那台裝置選的名字，存快照）
+    claimed_by      TEXT,
+    claimed_at      TIMESTAMPTZ
 );
 
 -- 訂單品項
@@ -151,15 +154,20 @@ CREATE TABLE IF NOT EXISTS order_events (
     prev_started_at   TIMESTAMPTZ,
     prev_completed_at TIMESTAMPTZ,
     prev_delivered_at TIMESTAMPTZ,
-    -- 系統目前沒有登入機制，分不出是誰按的，只能記下是哪一頁送出的
+    -- 誰按的：吧台頁是那台裝置選的名字，服務生頁一律是「服務生」；
+    -- 這個欄位出現認領功能之前的紀錄是 'bar'（只知道是吧台頁送出的）
     actor             TEXT        NOT NULL DEFAULT 'bar',
-    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    -- event_type：revert 退回／start 開始製作／complete 完成／deliver 送達／
+    -- cancel 取消／takeover 改由別人做／delay 延後／resume 延後結束。
+    -- detail 是給人看的補充說明，例如「延後至 21：30（35 分鐘）」
+    detail            TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_group ON order_events (group_id);
 CREATE INDEX IF NOT EXISTS idx_events_created ON order_events (created_at);
 
--- 每日結算：每天 23:59 把當日營運數字存成一筆歷史紀錄
+-- 每日結算：每天 05：01 把前一個營業夜的營運數字存成一筆歷史紀錄
 -- 以 business_date 為主鍵，重跑同一天會覆蓋而不是新增
 CREATE TABLE IF NOT EXISTS daily_summary (
     business_date    DATE             PRIMARY KEY,
@@ -213,3 +221,34 @@ CREATE TABLE IF NOT EXISTS business_day_deletions (
     cups_deleted   INTEGER     NOT NULL,  -- 不含已取消的杯
     revenue        INTEGER                -- 刪除當下這天的營業額（元）
 );
+
+-- 工作人員名單（吧台頁選「目前：○○」用）。停用的人不出現在選單裡；
+-- 刪除名字也不影響歷史紀錄，訂單與事件紀錄存的是名字快照
+CREATE TABLE IF NOT EXISTS staff (
+    id         SERIAL      PRIMARY KEY,
+    name       TEXT        NOT NULL UNIQUE,
+    active     BOOLEAN     NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 延後出酒：每次延後一列。和 order_events 一樣不設外鍵。
+-- 延後期間不計逾時；結束（自動恢復或提前結束）的那一刻起，逾時從 0 重新計時。
+--   serve_at   預計送酒給客人的時間（畫面上「延後至 21：30 出酒」）
+--   resume_at  自動恢復的時間：新訂單是 serve_at 前 20 分鐘，待送達就是 serve_at
+--   ended_at   提前結束的時間（按「繼續」、開始製作、送達、取消、再延一次）；
+--              自動恢復時由排程補上 = resume_at。實際恢復時間 = COALESCE(ended_at, resume_at)
+-- 下單、開始製作、完成、送達的時間戳都不因延後而改動
+CREATE TABLE IF NOT EXISTS order_delays (
+    id          SERIAL      PRIMARY KEY,
+    group_id    INTEGER     NOT NULL,  -- order_groups.id
+    stage       TEXT        NOT NULL CHECK (stage IN ('new', 'completed')),
+    delayed_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    serve_at    TIMESTAMPTZ NOT NULL,
+    resume_at   TIMESTAMPTZ NOT NULL,
+    ended_at    TIMESTAMPTZ,
+    end_reason  TEXT,                  -- resume／started／delivered／cancelled／replaced／auto
+    delayed_by  TEXT,
+    ended_by    TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_delays_group ON order_delays (group_id);
