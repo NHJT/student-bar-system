@@ -31,6 +31,34 @@ _SLACK = timedelta(minutes=1)
 DELAYABLE = ("new", "completed")
 AUTO_ACTOR = "系統（自動恢復）"
 
+# 延後因為「狀態改變」結束時，把預計出酒時間寫進備註，標籤消失後吧台仍看得到。
+# 自動恢復（close_expired）也會寫；按「繼續」（resume）代表客人回來了、
+# 重新選時間（replaced）會有新的延後，這兩種不寫
+NOTE_ON_END = ("started", "delivered", "cancelled")
+
+
+def append_serve_note(conn: Connection, group_id: int, serve_at: datetime) -> None:
+    """把「(21:30出酒)」接在這張單每一杯的備註後面（未 commit）。
+
+    例：「藍衣服外國人」→「藍衣服外國人 (21:30出酒)」；沒有備註就是「(21:30出酒)」。
+    已經寫過同一個時間就不再重複。這是系統寫入的，不算服務生修改訂單。
+    """
+    tag = f"({_hhmm(serve_at)}出酒)"
+    conn.execute(
+        text(
+            """
+            UPDATE order_items
+            SET special_request = CASE
+                WHEN special_request IS NULL OR btrim(special_request) = '' THEN :tag
+                ELSE special_request || ' ' || :tag END
+            WHERE group_id = :g
+              AND (special_request IS NULL OR position(:tag IN special_request) = 0)
+            """
+        ),
+        {"g": group_id, "tag": tag},
+    )
+
+
 END_DETAIL = {
     "resume": "提前結束延後",
     "started": "開始製作，延後結束",
@@ -122,12 +150,13 @@ def close_expired(conn: Connection, group_id: int | None = None) -> list[int]:
             SET ended_at = d.resume_at, end_reason = 'auto', ended_by = :actor
             FROM order_groups g
             WHERE g.id = d.group_id AND d.ended_at IS NULL AND d.resume_at <= NOW() {where}
-            RETURNING d.group_id, d.resume_at, g.status
+            RETURNING d.group_id, d.resume_at, d.serve_at, g.status
             """
         ),
         {"actor": AUTO_ACTOR, "g": group_id},
     ).fetchall()
     for r in rows:
+        append_serve_note(conn, r.group_id, r.serve_at)
         order_log.log_event(
             conn, group_id=r.group_id, event_type="resume", from_status=r.status,
             to_status=r.status, actor=AUTO_ACTOR, detail="自動恢復",
@@ -146,10 +175,13 @@ def end_active(conn: Connection, group_id: int, status: str, reason: str,
         text(
             "UPDATE order_delays SET ended_at = NOW(), end_reason = :reason, "
             "ended_by = :actor "
-            "WHERE group_id = :g AND ended_at IS NULL AND resume_at > NOW() RETURNING id"
+            "WHERE group_id = :g AND ended_at IS NULL AND resume_at > NOW() "
+            "RETURNING id, serve_at"
         ),
         {"g": group_id, "reason": reason, "actor": order_log.clean_actor(actor)},
     ).fetchall()
+    if ended and reason in NOTE_ON_END:
+        append_serve_note(conn, group_id, ended[-1].serve_at)
     if ended:
         order_log.log_event(
             conn, group_id=group_id, event_type="resume", from_status=status,

@@ -314,3 +314,70 @@ def test_works_before_migration(shop):
     r = client.post(f"/api/orders/{order()}/delay", json={"serve_at": _iso(40)})
     assert r.status_code == 503 and "init_db.py" in r.json()["detail"]
     assert client.get(f"/api/orders/{gid}/events").status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# 延後結束時把預計出酒時間寫進備註
+# ---------------------------------------------------------------------------
+def _hhmm(iso: str) -> str:
+    from backend.database import DISPLAY_TZ
+
+    return datetime.fromisoformat(iso).astimezone(DISPLAY_TZ).strftime("%H:%M")
+
+
+def _note(client, gid):
+    return client.get(f"/api/orders/{gid}").json()["items"][0]["special_request"]
+
+
+@pytest.fixture
+def noted(shop):
+    """一張有備註「藍衣服外國人」的新訂單。"""
+    engine, client, _ = shop
+    drink = _scalar(engine, "SELECT id FROM drinks LIMIT 1")
+    r = client.post("/api/orders", json={"table_number": "3", "items": [
+        {"drink_id": drink, "special_request": "藍衣服外國人"}]})
+    return engine, client, r.json()["id"]
+
+
+def test_start_writes_serve_time_into_note(noted):
+    engine, client, gid = noted
+    d = client.post(f"/api/orders/{gid}/delay", json={"serve_at": _iso(40)}).json()["delay"]
+    assert _note(client, gid) == "藍衣服外國人"              # 延後中：標籤顯示，備註不變
+    client.patch(f"/api/orders/{gid}/status", json={"status": "preparing", "actor": "小明"})
+    assert _note(client, gid) == f"藍衣服外國人 ({_hhmm(d['serve_at'])}出酒)"
+    assert client.get(f"/api/orders/{gid}").json()["edit_count"] == 0   # 系統寫的不算修改
+
+
+def test_auto_resume_writes_note_once(noted):
+    engine, client, gid = noted
+    d = client.post(f"/api/orders/{gid}/delay", json={"serve_at": _iso(40)}).json()["delay"]
+    tag = f"({_hhmm(d['serve_at'])}出酒)"
+    _exec(engine, "UPDATE order_delays SET resume_at = NOW() - interval '1 minute' "
+                  "WHERE group_id = :g", g=gid)
+    from backend import delays
+
+    with engine.connect() as conn:
+        delays.close_expired(conn)
+        conn.commit()
+    assert _note(client, gid) == f"藍衣服外國人 {tag}"
+    # 之後開始製作，不會再寫一次
+    client.patch(f"/api/orders/{gid}/status", json={"status": "preparing", "actor": "小明"})
+    assert _note(client, gid) == f"藍衣服外國人 {tag}"
+
+
+def test_resume_button_does_not_write_note(noted):
+    engine, client, gid = noted
+    client.post(f"/api/orders/{gid}/delay", json={"serve_at": _iso(40)})
+    client.post(f"/api/orders/{gid}/resume", json={"actor": "服務生"})
+    client.patch(f"/api/orders/{gid}/status", json={"status": "preparing", "actor": "小明"})
+    assert _note(client, gid) == "藍衣服外國人"
+
+
+def test_delivered_delay_writes_note_without_existing_note(shop):
+    engine, client, order = shop
+    gid = order()                                           # 沒有備註
+    for s in ("preparing", "completed"):
+        client.patch(f"/api/orders/{gid}/status", json={"status": s, "actor": "小明"})
+    d = client.post(f"/api/orders/{gid}/delay", json={"serve_at": _iso(10)}).json()["delay"]
+    client.patch(f"/api/orders/{gid}/status", json={"status": "delivered", "actor": "服務生"})
+    assert _note(client, gid) == f"({_hhmm(d['serve_at'])}出酒)"
